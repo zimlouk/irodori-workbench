@@ -33,6 +33,8 @@ export function cloneConfig(config: P2Config): P2Config {
     lora_id: config.lora_id,
     reference_asset_ids: [...config.reference_asset_ids],
     caption: config.caption,
+    voice_caption: config.voice_caption ?? '',
+    style_caption: config.style_caption ?? '',
     parameters: { ...config.parameters },
   }
 }
@@ -51,6 +53,12 @@ export function cloneOverrides(overrides: P2Overrides): P2Overrides {
   }
   if (Object.prototype.hasOwnProperty.call(overrides, 'caption')) {
     next.caption = overrides.caption ?? ''
+  }
+  if (Object.prototype.hasOwnProperty.call(overrides, 'voice_caption')) {
+    next.voice_caption = overrides.voice_caption ?? ''
+  }
+  if (Object.prototype.hasOwnProperty.call(overrides, 'style_caption')) {
+    next.style_caption = overrides.style_caption ?? ''
   }
   if (overrides.parameters) {
     next.parameters = { ...overrides.parameters }

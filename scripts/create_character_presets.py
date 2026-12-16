@@ -14,19 +14,19 @@ from irodori_workbench.configuration import VoiceConfig, config_dict
 from irodori_workbench.settings import load_settings, voice_profile
 
 
-def targets(settings):
+def targets(settings, model_family: str = 'v4'):
     profile = voice_profile()
     grouped = {}
     for item in lora_catalog(settings):
-        if not item['available']:
+        if not item['available'] or not item.get('is_default', True):
             continue
-        path = Path(item['path'])
-        folder = next((p.name for p in [path, *path.parents] if re.search(r'_v\d', p.name)), '')
-        family = folder.split('_v')[0]
+        if item.get('model_family', 'v4') != model_family:
+            continue
+        family = item.get('family') or ''
         if not family or family in profile.get('exclude', []):
             continue
-        match = re.search(r'_v(\d+(?:_\d+)*)', folder)
-        version = tuple(map(int, match[1].split('_')))
+        ver_str = (item.get('model_version') or '').lstrip('vV')
+        version = tuple(int(p) for p in ver_str.split('_') if p.isdigit()) or (4,)
         if family not in grouped or version > grouped[family][0]:
             grouped[family] = (version, item)
     result = []

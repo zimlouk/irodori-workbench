@@ -245,6 +245,8 @@ def register_external_routes(app, service):
                     raise HTTPException(422, 'LoRA未在本机目录中登记')
                 config['lora_id'] = found['id']
             config['caption'] = options.get('caption') or ''
+            config['voice_caption'] = options.get('voice_caption') or ''
+            config['style_caption'] = options.get('style_caption') or ''
             from .configuration import Parameters
             for key in Parameters.model_fields:
                 if key in options and (options[key] is not None or key != 'num_steps'):
@@ -263,10 +265,12 @@ def register_external_routes(app, service):
             # Preserve advanced Server options for immutable calls and later rerolls.
             allowed = {'seconds','duration_scale','min_seconds','max_seconds','ref_normalize_db','ref_ensure_max',
                 't_schedule_mode','sway_coeff','num_candidates','decode_mode','cfg_scale_text','cfg_scale_caption',
-                'cfg_scale_speaker','cfg_guidance_mode','cfg_scale','cfg_min_t','cfg_max_t','truncation_factor',
-                'rescale_k','rescale_sigma','context_kv_cache','speaker_kv_scale','speaker_kv_min_t',
-                'speaker_kv_max_layers','trim_tail','tail_window_size','tail_std_threshold','tail_mean_threshold',
-                'max_text_len','max_caption_len'}
+                'cfg_scale_speaker','cfg_scale_voice','cfg_scale_style','cfg_scale_tag','cfg_guidance_mode',
+                'cfg_scale','cfg_min_t','cfg_max_t','cfg_min_t_voice','cfg_min_t_style','cfg_min_t_tag',
+                'truncation_factor','rescale_k','rescale_sigma','context_kv_cache','speaker_kv_scale',
+                'speaker_kv_min_t','speaker_kv_max_layers','speaker_uncond_mode','trim_tail','tail_window_size',
+                'tail_std_threshold','tail_mean_threshold','max_text_len','max_caption_len','max_voice_len',
+                'max_style_len'}
             advanced = {k: v for k, v in options.items() if k in allowed and k not in Parameters.model_fields}
             doc = dict(row.document)
             doc['runtime_options'], doc['speed'] = advanced, payload.speed

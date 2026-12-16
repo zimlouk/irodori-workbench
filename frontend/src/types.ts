@@ -39,11 +39,42 @@ export interface JobsResponse {
   items: Job[]
 }
 
+export type BaseModelFamily = 'v4' | 'v5'
+
+export interface BaseModelItem {
+  id: string
+  name: string
+  family: BaseModelFamily
+  available: boolean
+  error: string | null
+}
+
+export interface BaseModelsState {
+  items: BaseModelItem[]
+  active_id: string | null
+  active_name: string | null
+  active_family: BaseModelFamily
+  can_switch: boolean
+  cannot_switch_reason: string | null
+  switching: boolean
+  target_id: string | null
+  switch_error: string | null
+  launch_mode: string
+  owned: boolean
+}
+
 export interface InferenceCapabilities {
   protocol_version: 1
+  model_family?: BaseModelFamily
   multi_reference: true
   managed_synthesis: true
   model: string
+  features?: {
+    voice_caption?: boolean
+    style_caption?: boolean
+    inline_tags?: boolean
+    continuation?: boolean
+  }
   defaults: {
     max_ref_seconds: number | null
   }
@@ -64,6 +95,7 @@ export interface ServiceStatus {
     error?: string
     capabilities?: InferenceCapabilities
   }
+  base_models?: BaseModelsState
   version: string
 }
 
@@ -72,8 +104,13 @@ export interface Lora {
   name: string
   available: boolean
   family?: string
+  work?: string
+  run_id?: string
+  run_label?: string
   model_version?: string
+  model_family?: BaseModelFamily
   checkpoint?: string
+  is_default?: boolean
   relative_path?: string
 }
 

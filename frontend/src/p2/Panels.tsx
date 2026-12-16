@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { Asset, Lora } from '../types'
+import type { Asset, BaseModelFamily, Lora } from '../types'
 import {
   MAX_ASSET_BYTES,
   errorMessage,
@@ -31,6 +31,7 @@ interface PresetPanelProps {
   presets: P2Preset[]
   assets: Asset[]
   loras: Lora[]
+  activeFamily?: BaseModelFamily
   loading: boolean
   error: string | null
   busy: boolean
@@ -44,6 +45,7 @@ export function PresetPanel({
   presets,
   assets,
   loras,
+  activeFamily = 'v4',
   loading,
   error,
   busy,
@@ -115,6 +117,8 @@ export function PresetPanel({
       lora_id: preset.config.lora_id,
       reference_asset_ids: [...preset.config.reference_asset_ids],
       caption: preset.config.caption,
+      voice_caption: preset.config.voice_caption ?? '',
+      style_caption: preset.config.style_caption ?? '',
       parameters: { ...preset.config.parameters },
     })
     setDirty(false)
@@ -160,6 +164,8 @@ export function PresetPanel({
             lora_id: saved.config.lora_id,
             reference_asset_ids: [...saved.config.reference_asset_ids],
             caption: saved.config.caption,
+            voice_caption: saved.config.voice_caption ?? '',
+            style_caption: saved.config.style_caption ?? '',
             parameters: { ...saved.config.parameters },
           })
           setDirty(false)
@@ -370,6 +376,7 @@ export function PresetPanel({
           loras={loras}
           idPrefix="p2-preset-config"
           captionLabel="预设 Caption（保存到模板）"
+          activeFamily={activeFamily}
           disabled={locked}
         />
 

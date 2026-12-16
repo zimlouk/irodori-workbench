@@ -26,6 +26,13 @@ const { SequencePlayer } = load('sequence-player')
 const { LivePreview } = load('live-preview')
 const { previewPlaylist } = load('useBatchPreview')
 const { voiceOverrides, matchingVoice, voiceSignature } = load('voice-selection')
+const {
+  checkpointShortLabel,
+  checkpointOptionLabel,
+  groupLoraRuns,
+  loraLabel,
+  runOptionLabel,
+} = load('../lora-label')
 class FakeAudio {
   src = ''; currentTime = 0; duration = 2; plays = []; pauses = 0; listeners = new Map(); reject = null
   addEventListener(name, handler) { this.listeners.set(name, handler) }
@@ -238,4 +245,107 @@ test('manually replaying an ended round keeps new automatic batches waiting',()=
   assert.deepEqual(audio.plays,['/a/0.wav','/a/0.wav'])
   audio.emit('ended')
   assert.deepEqual(audio.plays,['/a/0.wav','/a/0.wav','/b/0.wav'])
+})
+
+test('lora grouping builds work/run hierarchy, splits v4/v5 families, and formats checkpoints', () => {
+  const loras = [
+    {
+      id: 'a4-best',
+      name: 'Example speaker A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v4/alpha/speaker_a',
+      run_label: 'v4',
+      model_version: 'v4',
+      model_family: 'v4',
+      checkpoint: 'checkpoint_best_val_loss_0001600_0.658701',
+      is_default: true,
+      relative_path: 'v4/alpha/speaker_a/checkpoint_best_val_loss_0001600_0.658701',
+    },
+    {
+      id: 'a4-final',
+      name: 'Example speaker A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v4/alpha/speaker_a',
+      run_label: 'v4',
+      model_version: 'v4',
+      model_family: 'v4',
+      checkpoint: 'checkpoint_final',
+      is_default: false,
+      relative_path: 'v4/alpha/speaker_a/checkpoint_final',
+    },
+    {
+      id: 'a5-final',
+      name: 'Example speaker A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v5/alpha/speaker_a',
+      run_label: 'v5',
+      model_version: 'v5',
+      model_family: 'v5',
+      checkpoint: 'checkpoint_final',
+      is_default: true,
+      relative_path: 'v5/alpha/speaker_a/checkpoint_final',
+    },
+    {
+      id: 'a5-best',
+      name: 'Example speaker A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v5/alpha/speaker_a',
+      run_label: 'v5',
+      model_version: 'v5',
+      model_family: 'v5',
+      checkpoint: 'checkpoint_best_val_loss_0005400_0.697978',
+      is_default: false,
+      relative_path: 'v5/alpha/speaker_a/checkpoint_best_val_loss_0005400_0.697978',
+    },
+    {
+      id: 'b5-step',
+      name: 'Example speaker B',
+      available: true,
+      family: 'speaker_b',
+      work: 'Work Beta',
+      run_id: 'v5/beta/speaker_b',
+      run_label: 'v5',
+      model_version: 'v5',
+      model_family: 'v5',
+      checkpoint: 'checkpoint_0003300',
+      is_default: true,
+      relative_path: 'v5/beta/speaker_b/checkpoint_0003300',
+    },
+  ]
+
+  assert.equal(checkpointShortLabel('checkpoint_final'), 'final')
+  assert.equal(
+    checkpointShortLabel('checkpoint_best_val_loss_0005400_0.697978'),
+    'best · step 5400 · loss 0.6980',
+  )
+  assert.equal(checkpointShortLabel('checkpoint_0003300'), 'step 3300')
+  assert.equal(checkpointOptionLabel(loras[2]), 'final（推荐）')
+  assert.equal(loraLabel(loras[3]), 'Example speaker A · v5 · best · step 5400 · loss 0.6980')
+
+  const v5View = groupLoraRuns(loras, 'a5-best', 'v5')
+  assert.equal(v5View.useWorkOptgroups, true)
+  assert.deepEqual(
+    v5View.compatibleWorks.map((w) => [w.work, w.runs.map((r) => r.runId)]),
+    [
+      ['Work Alpha', ['v5/alpha/speaker_a']],
+      ['Work Beta', ['v5/beta/speaker_b']],
+    ],
+  )
+  assert.deepEqual(
+    v5View.incompatibleRuns.map((r) => r.runId),
+    ['v4/alpha/speaker_a'],
+  )
+  assert.equal(v5View.selectedRun?.runId, 'v5/alpha/speaker_a')
+  assert.equal(v5View.selectedRun?.defaultLora.id, 'a5-final')
+  assert.equal(v5View.selectedRun?.checkpoints.length, 2)
+  assert.equal(runOptionLabel(v5View.selectedRun), 'Example speaker A · v5')
+  assert.equal(runOptionLabel(v5View.incompatibleRuns[0], true), 'Example speaker A · v4（v4）')
 })

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { loraLabel } from '../lora-label'
-import type { Asset, Lora } from '../types'
+import { LoraPicker } from '../LoraPicker'
+import type { Asset, BaseModelFamily, Lora } from '../types'
 import type {
   P2Config,
   P2Overrides,
@@ -206,6 +206,7 @@ interface ConfigEditorProps {
   showCaption?: boolean
   showLora?: boolean
   captionLabel?: string
+  activeFamily?: BaseModelFamily
 }
 
 export function ConfigEditor({
@@ -219,6 +220,7 @@ export function ConfigEditor({
   showCaption = true,
   showLora = true,
   captionLabel = 'Caption',
+  activeFamily = 'v4',
 }: ConfigEditorProps) {
   function patch(next: Partial<P2Config>) {
     onChange({ ...value, ...next })
@@ -235,6 +237,8 @@ export function ConfigEditor({
 
   const loraId = fieldId(idPrefix, 'lora')
   const captionId = fieldId(idPrefix, 'caption')
+  const voiceCaptionId = fieldId(idPrefix, 'voice-caption')
+  const styleCaptionId = fieldId(idPrefix, 'style-caption')
   const stepsId = fieldId(idPrefix, 'steps')
   const seedId = fieldId(idPrefix, 'seed')
   const refLimitId = fieldId(idPrefix, 'ref-limit')
@@ -242,31 +246,19 @@ export function ConfigEditor({
   return (
     <div className="p2-config-editor">
       <div className="p2-field-grid">
-        {showLora ? <div className="p2-field">
+        {showLora ? <div className="p2-field p2-field-lora">
           <div className="p2-label-row">
             <label htmlFor={loraId}>LoRA / 模型</label>
             <span>null = 基础模型</span>
           </div>
-          <select
+          <LoraPicker
             id={loraId}
-            value={value.lora_id ?? ''}
-            onChange={(event) => patch({ lora_id: event.target.value || null })}
+            value={value.lora_id}
+            loras={loras}
+            activeFamily={activeFamily}
             disabled={disabled}
-          >
-            <option value="">基础模型（不加载 LoRA）</option>
-            {value.lora_id !== null &&
-            !loras.some((lora) => lora.id === value.lora_id) ? (
-              <option value={value.lora_id}>
-                未知 LoRA（{value.lora_id}）
-              </option>
-            ) : null}
-            {loras.map((lora) => (
-              <option key={lora.id} value={lora.id}>
-                {loraLabel(lora)}
-                {lora.available ? '' : '（当前不可用）'}
-              </option>
-            ))}
-          </select>
+            onChange={(nextLoraId) => patch({ lora_id: nextLoraId })}
+          />
         </div> : null}
 
         <div className="p2-field">
@@ -338,7 +330,7 @@ export function ConfigEditor({
         </div>
       </div>
 
-      {showCaption ? <div className="p2-field">
+      {showCaption && activeFamily !== 'v5' ? <div className="p2-field">
         <div className="p2-label-row">
           <label htmlFor={captionId}>{captionLabel}</label>
           <span>空字符串 = 清空</span>
@@ -353,8 +345,41 @@ export function ConfigEditor({
         />
       </div> : null}
 
+      {showCaption && activeFamily === 'v5' ? (
+        <div className="p2-field-grid">
+          <div className="p2-field">
+            <div className="p2-label-row">
+              <label htmlFor={styleCaptionId}>Style Caption（语气／风格）</label>
+              <span>可与参考音频共用</span>
+            </div>
+            <textarea
+              id={styleCaptionId}
+              rows={2}
+              value={value.style_caption}
+              onChange={(event) => patch({ style_caption: event.target.value })}
+              placeholder="例如：落ち着いた丁寧な口調 / cheerful, animated"
+              disabled={disabled}
+            />
+          </div>
+          <div className="p2-field">
+            <div className="p2-label-row">
+              <label htmlFor={voiceCaptionId}>Voice Caption（音色设计）</label>
+              <span>与参考音频互斥</span>
+            </div>
+            <textarea
+              id={voiceCaptionId}
+              rows={2}
+              value={value.voice_caption}
+              onChange={(event) => patch({ voice_caption: event.target.value })}
+              placeholder="无参考音频时用于文本描述说话人音色"
+              disabled={disabled}
+            />
+          </div>
+        </div>
+      ) : null}
+
       <ParameterFields value={value.parameters} onChange={(parameters) => patchParameters(parameters)}
-        idPrefix={idPrefix} disabled={disabled} />
+        idPrefix={idPrefix} disabled={disabled} activeFamily={activeFamily} />
 
       <fieldset className="p2-fieldset" disabled={disabled}>
         <legend>参考素材（有序）</legend>
@@ -391,6 +416,7 @@ interface OverridesEditorProps {
   loras: Lora[]
   idPrefix: string
   disabled?: boolean
+  activeFamily?: BaseModelFamily
 }
 
 export function OverridesEditor({
@@ -401,6 +427,7 @@ export function OverridesEditor({
   loras,
   idPrefix,
   disabled = false,
+  activeFamily = 'v4',
 }: OverridesEditorProps) {
   const parameters = overrides.parameters ?? {}
 
@@ -448,6 +475,8 @@ export function OverridesEditor({
   const loraOn = hasOwn(overrides, 'lora_id')
   const refsOn = hasOwn(overrides, 'reference_asset_ids')
   const captionOn = hasOwn(overrides, 'caption')
+  const voiceCaptionOn = hasOwn(overrides, 'voice_caption')
+  const styleCaptionOn = hasOwn(overrides, 'style_caption')
   const stepsOn = hasOwn(parameters, 'num_steps')
   const seedOn = hasOwn(parameters, 'seed')
   const limitOn = hasOwn(parameters, 'max_ref_seconds')
@@ -456,6 +485,8 @@ export function OverridesEditor({
   const ids = {
     lora: fieldId(idPrefix, 'ov-lora'),
     caption: fieldId(idPrefix, 'ov-caption'),
+    voiceCaption: fieldId(idPrefix, 'ov-voice-caption'),
+    styleCaption: fieldId(idPrefix, 'ov-style-caption'),
     steps: fieldId(idPrefix, 'ov-steps'),
     seed: fieldId(idPrefix, 'ov-seed'),
     limit: fieldId(idPrefix, 'ov-limit'),
@@ -484,27 +515,16 @@ export function OverridesEditor({
           <span>覆盖 LoRA / 模型</span>
         </label>
         {loraOn ? (
-          <select
+          <LoraPicker
             id={ids.lora}
-            aria-label="覆盖的 LoRA 或基础模型"
-            value={overrides.lora_id ?? ''}
-            onChange={(event) => setField('lora_id', event.target.value || null)}
+            value={overrides.lora_id ?? null}
+            loras={loras}
+            activeFamily={activeFamily}
             disabled={disabled}
-          >
-            <option value="">基础模型（null）</option>
-            {overrides.lora_id &&
-            !loras.some((lora) => lora.id === overrides.lora_id) ? (
-              <option value={overrides.lora_id}>
-                未知 LoRA（{overrides.lora_id}）
-              </option>
-            ) : null}
-            {loras.map((lora) => (
-              <option key={lora.id} value={lora.id}>
-                {loraLabel(lora)}
-                {lora.available ? '' : '（当前不可用）'}
-              </option>
-            ))}
-          </select>
+            emptyOptionLabel="基础模型（null）"
+            runAriaLabel="覆盖的 LoRA 或基础模型"
+            onChange={(nextLoraId) => setField('lora_id', nextLoraId)}
+          />
         ) : (
           <span className="p2-inherited-value">
             继承：{loraName(loras, inherited.lora_id)}
@@ -550,37 +570,104 @@ export function OverridesEditor({
         )}
       </div>
 
-      <div className="p2-override-row">
-        <label className="p2-switch">
-          <input
-            type="checkbox"
-            checked={captionOn}
-            onChange={(event) => {
-              if (event.target.checked) {
-                setField('caption', inherited.caption)
-              } else {
-                removeField('caption')
-              }
-            }}
-            disabled={disabled}
-          />
-          <span>覆盖 Caption</span>
-        </label>
-        {captionOn ? (
-          <input
-            id={ids.caption}
-            aria-label="覆盖的 Caption"
-            value={overrides.caption ?? ''}
-            onChange={(event) => setField('caption', event.target.value)}
-            placeholder="空字符串表示清空"
-            disabled={disabled}
-          />
-        ) : (
-          <span className="p2-inherited-value">
-            继承：{inherited.caption || '（空）'}
-          </span>
-        )}
-      </div>
+      {activeFamily !== 'v5' ? (
+        <div className="p2-override-row">
+          <label className="p2-switch">
+            <input
+              type="checkbox"
+              checked={captionOn}
+              onChange={(event) => {
+                if (event.target.checked) {
+                  setField('caption', inherited.caption)
+                } else {
+                  removeField('caption')
+                }
+              }}
+              disabled={disabled}
+            />
+            <span>覆盖 Caption</span>
+          </label>
+          {captionOn ? (
+            <input
+              id={ids.caption}
+              aria-label="覆盖的 Caption"
+              value={overrides.caption ?? ''}
+              onChange={(event) => setField('caption', event.target.value)}
+              placeholder="空字符串表示清空"
+              disabled={disabled}
+            />
+          ) : (
+            <span className="p2-inherited-value">
+              继承：{inherited.caption || '（空）'}
+            </span>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="p2-override-row">
+            <label className="p2-switch">
+              <input
+                type="checkbox"
+                checked={styleCaptionOn}
+                onChange={(event) => {
+                  if (event.target.checked) {
+                    setField('style_caption', inherited.style_caption ?? '')
+                  } else {
+                    removeField('style_caption')
+                  }
+                }}
+                disabled={disabled}
+              />
+              <span>覆盖 Style Caption</span>
+            </label>
+            {styleCaptionOn ? (
+              <input
+                id={ids.styleCaption}
+                aria-label="覆盖的 Style Caption"
+                value={overrides.style_caption ?? ''}
+                onChange={(event) => setField('style_caption', event.target.value)}
+                placeholder="语气或风格描述；留空清除"
+                disabled={disabled}
+              />
+            ) : (
+              <span className="p2-inherited-value">
+                继承：{inherited.style_caption || '（空）'}
+              </span>
+            )}
+          </div>
+          <div className="p2-override-row">
+            <label className="p2-switch">
+              <input
+                type="checkbox"
+                checked={voiceCaptionOn}
+                onChange={(event) => {
+                  if (event.target.checked) {
+                    setField('voice_caption', inherited.voice_caption ?? '')
+                  } else {
+                    removeField('voice_caption')
+                  }
+                }}
+                disabled={disabled}
+              />
+              <span>覆盖 Voice Caption</span>
+            </label>
+            {voiceCaptionOn ? (
+              <input
+                id={ids.voiceCaption}
+                aria-label="覆盖的 Voice Caption"
+                value={overrides.voice_caption ?? ''}
+                onChange={(event) => setField('voice_caption', event.target.value)}
+                placeholder="音色设计（与参考音频互斥）；留空清除"
+                disabled={disabled}
+              />
+            ) : (
+              <span className="p2-inherited-value">
+                继承：{inherited.voice_caption || '（空）'}
+              </span>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="p2-override-row">
         <label className="p2-switch">
@@ -712,11 +799,11 @@ export function OverridesEditor({
           if (Object.keys(advanced).length) next.parameters = advanced
           else delete next.parameters
           patch(next)
-        }} idPrefix={idPrefix} disabled={disabled} />
+        }} idPrefix={idPrefix} disabled={disabled} activeFamily={activeFamily} />
 
       <details className="p2-semantics">
         <summary>当前覆盖后的有效配置预览</summary>
-        <ConfigSummary config={effective} assets={assets} loras={loras} />
+        <ConfigSummary config={effective} assets={assets} loras={loras} activeFamily={activeFamily} />
       </details>
     </div>
   )
@@ -726,10 +813,12 @@ export function ConfigSummary({
   config,
   assets,
   loras,
+  activeFamily = 'v4',
 }: {
   config: P2Config
   assets: Asset[]
   loras: Lora[]
+  activeFamily?: BaseModelFamily
 }) {
   const references = config.reference_asset_ids.map((id) => assetName(assets, id))
   return (
@@ -762,10 +851,24 @@ export function ConfigSummary({
           {references.length === 0 ? '无' : references.join(' → ')}
         </dd>
       </div>
-      <div className="p2-summary-wide">
-        <dt>Caption</dt>
-        <dd>{config.caption || '（空）'}</dd>
-      </div>
+      {activeFamily !== 'v5' || config.caption ? (
+        <div className="p2-summary-wide">
+          <dt>Caption{activeFamily === 'v5' ? '（v4 旧字段）' : ''}</dt>
+          <dd>{config.caption || '（空）'}</dd>
+        </div>
+      ) : null}
+      {activeFamily === 'v5' || config.style_caption ? (
+        <div className="p2-summary-wide">
+          <dt>Style Caption</dt>
+          <dd>{config.style_caption || '（空）'}</dd>
+        </div>
+      ) : null}
+      {activeFamily === 'v5' || config.voice_caption ? (
+        <div className="p2-summary-wide">
+          <dt>Voice Caption</dt>
+          <dd>{config.voice_caption || '（空）'}</dd>
+        </div>
+      ) : null}
       {ADVANCED_PARAMETERS.filter((spec) => config.parameters[spec.key] != null).map((spec) => (
         <div key={spec.key}><dt>{spec.label}</dt><dd>{parameterLabel(config.parameters[spec.key])}</dd></div>
       ))}

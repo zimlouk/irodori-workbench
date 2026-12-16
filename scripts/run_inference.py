@@ -1,4 +1,4 @@
-"""Run a configured local v4 runtime with the workbench Server protocol (Python 3.10+)."""
+"""Run a configured local Irodori runtime (v4 or v5) with the workbench Server protocol (Python 3.10+)."""
 import argparse
 import os
 from pathlib import Path
@@ -25,7 +25,7 @@ def main():
     if args.runtime_dir:
         runtime_dir = args.runtime_dir.resolve()
         if not (runtime_dir/'irodori_tts/inference_runtime.py').is_file():
-            raise ValueError('Configured v4 runtime source missing')
+            raise ValueError('Configured Irodori runtime source missing')
         sys.path.insert(0, str(runtime_dir))
     if args.env_file:
         if not args.env_file.is_file():
@@ -45,13 +45,18 @@ def main():
         if not path.is_file():
             raise ValueError(f'{variable} must point to a local file')
         os.environ[variable] = str(path.resolve())
-    tokenizer = Path(os.environ['IRODORI_CHECKPOINT']).parent/'tokenizer'
+    checkpoint_path = Path(os.environ['IRODORI_CHECKPOINT'])
+    tokenizer = next(
+        (candidate for candidate in (checkpoint_path.parent / 'tokenizer', checkpoint_path.parent.parent / 'tokenizer')
+         if (candidate / 'tokenizer_config.json').is_file()),
+        checkpoint_path.parent / 'tokenizer',
+    )
     for name in ('tokenizer.json', 'tokenizer_config.json'):
         if not (tokenizer/name).is_file():
             raise ValueError(f'Local tokenizer missing: {name}')
     import importlib.metadata
     if int(importlib.metadata.version('transformers').split('.')[0]) < 5:
-        raise ValueError('The v4 inference environment requires Transformers 5')
+        raise ValueError('The Irodori inference environment requires Transformers 5')
     print('Local inference configuration ready; offline model loading enabled.', flush=True)
     if args.check:
         return

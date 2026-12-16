@@ -1,5 +1,5 @@
 {
   "loras": [
-    {"id": "example-voice-v4", "name": "Example voice", "path": "example_v4/checkpoint_final"}
+    {"id": "example-voice-v4", "name": "Example voice", "path": "v4/example_work/speaker_a/checkpoint_final"}
   ]
 }

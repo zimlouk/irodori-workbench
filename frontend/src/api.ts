@@ -1,5 +1,8 @@
 import type {
   Asset,
+  BaseModelFamily,
+  BaseModelItem,
+  BaseModelsState,
   CreateJobInput,
   InferenceCapabilities,
   Job,
@@ -30,6 +33,8 @@ const FIELD_LABELS: Record<string, string> = {
   lora_id: '模型',
   reference_asset_ids: '参考素材',
   caption: 'Caption',
+  voice_caption: 'Voice Caption',
+  style_caption: 'Style Caption',
   num_steps: '步数',
   seed: 'seed',
   max_ref_seconds: '参考上限',
@@ -189,11 +194,24 @@ function parseCapabilities(value: unknown): InferenceCapabilities | undefined {
     return undefined
   }
 
+  const family: BaseModelFamily | undefined =
+    value.model_family === 'v4' || value.model_family === 'v5' ? value.model_family : undefined
+  const features = isRecord(value.features)
+    ? {
+        voice_caption: value.features.voice_caption === true,
+        style_caption: value.features.style_caption === true,
+        inline_tags: value.features.inline_tags === true,
+        continuation: value.features.continuation === true,
+      }
+    : undefined
+
   return {
     protocol_version: 1,
+    model_family: family,
     multi_reference: true,
     managed_synthesis: true,
     model: value.model,
+    features,
     defaults: {
       max_ref_seconds: defaults.max_ref_seconds as number | null,
     },
@@ -202,6 +220,47 @@ function parseCapabilities(value: unknown): InferenceCapabilities | undefined {
       loading: runtime.loading,
       busy: runtime.busy,
     },
+  }
+}
+
+function parseBaseModels(value: unknown): BaseModelsState | undefined {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    return undefined
+  }
+  const items: BaseModelItem[] = []
+  for (const raw of value.items) {
+    if (
+      !isRecord(raw) ||
+      typeof raw.id !== 'string' ||
+      typeof raw.name !== 'string' ||
+      (raw.family !== 'v4' && raw.family !== 'v5') ||
+      typeof raw.available !== 'boolean'
+    ) {
+      continue
+    }
+    items.push({
+      id: raw.id,
+      name: raw.name,
+      family: raw.family,
+      available: raw.available,
+      error: typeof raw.error === 'string' ? raw.error : null,
+    })
+  }
+  const activeFamily: BaseModelFamily =
+    value.active_family === 'v5' ? 'v5' : 'v4'
+  return {
+    items,
+    active_id: typeof value.active_id === 'string' ? value.active_id : null,
+    active_name: typeof value.active_name === 'string' ? value.active_name : null,
+    active_family: activeFamily,
+    can_switch: value.can_switch === true,
+    cannot_switch_reason:
+      typeof value.cannot_switch_reason === 'string' ? value.cannot_switch_reason : null,
+    switching: value.switching === true,
+    target_id: typeof value.target_id === 'string' ? value.target_id : null,
+    switch_error: typeof value.switch_error === 'string' ? value.switch_error : null,
+    launch_mode: typeof value.launch_mode === 'string' ? value.launch_mode : 'external',
+    owned: value.owned === true,
   }
 }
 
@@ -238,11 +297,14 @@ function parseServiceStatus(value: unknown): ServiceStatus | null {
     inference.capabilities = capabilities
   }
 
+  const baseModels = parseBaseModels(value.base_models)
+
   return {
     service: value.service,
     mode: value.mode,
     database: value.database,
     inference,
+    base_models: baseModels,
     version: value.version,
   }
 }
@@ -256,11 +318,18 @@ function parseLora(value: unknown): Lora | null {
   ) {
     return null
   }
+  const modelFamily: BaseModelFamily | undefined =
+    value.model_family === 'v4' || value.model_family === 'v5' ? value.model_family : undefined
   return { id: value.id, name: value.name, available: value.available,
     model_version: typeof value.model_version === 'string' ? value.model_version : undefined,
+    model_family: modelFamily,
     checkpoint: typeof value.checkpoint === 'string' ? value.checkpoint : undefined,
     relative_path: typeof value.relative_path === 'string' ? value.relative_path : undefined,
-    family: typeof value.family === 'string' ? value.family : undefined }
+    family: typeof value.family === 'string' ? value.family : undefined,
+    work: typeof value.work === 'string' ? value.work : undefined,
+    run_id: typeof value.run_id === 'string' ? value.run_id : undefined,
+    run_label: typeof value.run_label === 'string' ? value.run_label : undefined,
+    is_default: typeof value.is_default === 'boolean' ? value.is_default : undefined }
 }
 
 function parseAsset(value: unknown): Asset | null {
@@ -409,6 +478,36 @@ export async function fetchStatus(signal?: AbortSignal): Promise<ServiceStatus> 
     throw new ApiError('服务状态返回的数据格式不正确。')
   }
   return status
+}
+
+export async function selectBaseModel(
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<BaseModelsState & { restarted?: boolean }> {
+  const payload = await requestJson(API_ROOT + '/base-models/select', {
+    method: 'POST',
+    body: JSON.stringify({ model_id: modelId }),
+    signal,
+  })
+  const state = parseBaseModels(payload)
+  if (!state) {
+    throw new ApiError('切换底模返回的数据格式不正确。')
+  }
+  const restarted = isRecord(payload) && payload.restarted === true
+  return { ...state, restarted }
+}
+
+export async function startBaseModel(signal?: AbortSignal): Promise<BaseModelsState> {
+  const payload = await requestJson(API_ROOT + '/base-models/start', {
+    method: 'POST',
+    body: JSON.stringify({}),
+    signal,
+  })
+  const state = parseBaseModels(payload)
+  if (!state) {
+    throw new ApiError('启动推理服务返回的数据格式不正确。')
+  }
+  return state
 }
 
 export async function fetchLoras(signal?: AbortSignal): Promise<Lora[]> {

@@ -84,10 +84,13 @@ def batch_document(row):
     doc = deepcopy(row.document)
     runtime = doc.get('runtime_options', {})
     known = {key: value for key, value in runtime.items() if key in Parameters.model_fields}
+    base_cfg = doc['config']
     if known:
-        doc['config'] = config_dict(VoiceConfig.model_validate({**doc['config'],
-            'parameters': {**known, **doc['config']['parameters']}}))
+        doc['config'] = config_dict(VoiceConfig.model_validate({**base_cfg,
+            'parameters': {**known, **base_cfg['parameters']}}))
         doc['runtime_options'] = {key: value for key, value in runtime.items() if key not in known}
+    else:
+        doc['config'] = config_dict(VoiceConfig.model_validate(base_cfg))
     return doc
 
 
@@ -223,6 +226,9 @@ class BatchService:
             flag_modified(row, 'document')
 
     def generate(self, session, row, body, priority=0):
+        supervisor = getattr(self.app.state, 'inference_supervisor', None)
+        if supervisor is not None and supervisor.switching:
+            raise HTTPException(409, '正在切换底模，请等待推理服务就绪后再提交生成')
         doc = batch_document(row)
         ids = body.segment_ids
         if ids is not None and (len(set(ids)) != len(ids) or set(ids) - {s['id'] for s in doc['segments']}):
@@ -341,7 +347,9 @@ def register_batch_routes(app, lora_settings, mode, job_view):
     def preferences():
         with app.state.write_lock, app.state.sessions.begin() as session:
             row = service.defaults(session)
-            return {'revision': row.revision, **row.document}
+            doc = dict(row.document)
+            doc['config'] = config_dict(VoiceConfig.model_validate(doc['config']))
+            return {'revision': row.revision, **doc}
 
     @router.put('/preferences')
     def save_preferences(body: Preferences):

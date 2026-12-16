@@ -9,7 +9,7 @@ import type {
   P2SaveProjectInput,
   P2Segment,
 } from '../p2-api'
-import { P2_SEED_MAX } from '../p2-api'
+import { P2_SEED_MAX, loraName } from '../p2-api'
 import { ADVANCED_PARAMETERS, parameterLabel, parseAdvanced, validateAdvanced } from '../voice-parameters'
 
 export interface DraftSegment {
@@ -45,6 +45,8 @@ export function emptyConfig(): P2Config {
     lora_id: null,
     reference_asset_ids: [],
     caption: '',
+    voice_caption: '',
+    style_caption: '',
     parameters: {
       num_steps: 40,
       seed: null,
@@ -58,6 +60,8 @@ export function cloneConfig(config: P2Config): P2Config {
     lora_id: config.lora_id,
     reference_asset_ids: [...config.reference_asset_ids],
     caption: config.caption,
+    voice_caption: config.voice_caption ?? '',
+    style_caption: config.style_caption ?? '',
     parameters: { ...config.parameters },
   }
 }
@@ -139,6 +143,8 @@ export function cloneOverrides(overrides: P2Overrides): P2Overrides {
     next.reference_asset_ids = [...(overrides.reference_asset_ids ?? [])]
   }
   if (hasOwn(overrides, 'caption')) next.caption = overrides.caption ?? ''
+  if (hasOwn(overrides, 'voice_caption')) next.voice_caption = overrides.voice_caption ?? ''
+  if (hasOwn(overrides, 'style_caption')) next.style_caption = overrides.style_caption ?? ''
   if (hasOwn(overrides, 'parameters')) {
     next.parameters = { ...(overrides.parameters ?? {}) }
   }
@@ -152,6 +158,8 @@ export function cleanOverrides(overrides: P2Overrides): P2Overrides {
     next.reference_asset_ids = [...(overrides.reference_asset_ids ?? [])]
   }
   if (hasOwn(overrides, 'caption')) next.caption = overrides.caption ?? ''
+  if (hasOwn(overrides, 'voice_caption')) next.voice_caption = overrides.voice_caption ?? ''
+  if (hasOwn(overrides, 'style_caption')) next.style_caption = overrides.style_caption ?? ''
   if (overrides.parameters) {
     const parameters: NonNullable<P2Overrides['parameters']> = { ...parseAdvanced(overrides.parameters) }
     if (hasOwn(overrides.parameters, 'num_steps')) {
@@ -354,6 +362,8 @@ export function configWithOverrides(
     next.reference_asset_ids = [...(overrides.reference_asset_ids ?? [])]
   }
   if (hasOwn(overrides, 'caption')) next.caption = overrides.caption ?? ''
+  if (hasOwn(overrides, 'voice_caption')) next.voice_caption = overrides.voice_caption ?? ''
+  if (hasOwn(overrides, 'style_caption')) next.style_caption = overrides.style_caption ?? ''
   const parameters = overrides.parameters
   if (parameters) {
     Object.assign(next.parameters, parseAdvanced(parameters))
@@ -400,10 +410,7 @@ export function diffConfigs(
   assets: Asset[],
   loras: Lora[],
 ): ConfigDiffField[] {
-  const loraLabel = (id: string | null): string => {
-    if (id === null) return '基础模型'
-    return loras.find((lora) => lora.id === id)?.name ?? id
-  }
+  const loraLabel = (id: string | null): string => loraName(loras, id)
   const assetLabel = (ids: string[]): string => {
     if (ids.length === 0) return '（空，无参考）'
     return ids
@@ -439,6 +446,22 @@ export function diffConfigs(
       label: 'Caption',
       before: before.caption || '（空）',
       after: after.caption || '（空）',
+    })
+  }
+  if ((before.voice_caption ?? '') !== (after.voice_caption ?? '')) {
+    fields.push({
+      key: 'voice_caption',
+      label: 'Voice Caption',
+      before: before.voice_caption || '（空）',
+      after: after.voice_caption || '（空）',
+    })
+  }
+  if ((before.style_caption ?? '') !== (after.style_caption ?? '')) {
+    fields.push({
+      key: 'style_caption',
+      label: 'Style Caption',
+      before: before.style_caption || '（空）',
+      after: after.style_caption || '（空）',
     })
   }
   if (before.parameters.num_steps !== after.parameters.num_steps) {

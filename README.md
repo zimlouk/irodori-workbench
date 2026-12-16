@@ -25,10 +25,10 @@
 
 - `workbench`：模式、页面/开发端口、数据目录。
 - `inference.launch_mode="external"`：连接已启动的兼容本机 Server。
-- `inference.launch_mode="managed"`：通过指定的推理 Python 和仓库自带 `scripts/run_inference.py` 启动 Server。需要明确配置 Server、运行时和本地模型，不依赖其他未提供的启动脚本。
-- `lora.root/catalog`：LoRA根目录和可选清单。清单中的相对路径以root为准；显式ID可保留旧预设，自动发现模型的ID不依赖盘符。
+- `inference.launch_mode="managed"`：通过指定的推理 Python 和仓库自带 `scripts/run_inference.py` 启动 Server；支持通过 `[[inference.models]]` 与 `default_model` 配置多个 v4 / v5 底模并在页内热切换。需要明确配置 Server、运行时和本地模型，不依赖其他未提供的启动脚本。
+- `lora.root/catalog`：LoRA 根目录与可选清单。支持递归扫描 `v4/<work>/<character>`、`v5/<work>/<character>` 及旧版平铺目录，自动识别 v4 / v5 底模归属并暴露同一训练 run 下的全部 checkpoint，配合页面两级选择器（作品/角色与 checkpoint）及手动刷新。清单中的相对路径以 root 为准；显式 ID 可保留旧预设，自动发现模型的 ID 不依赖盘符。
 - `encoding.python`：可选的 soundfile 编码环境；未准备编码器时仍可使用 WAV/PCM。
-- `presets.profile`：可选作品排序与批量预设默认参数，示例见 `config/voice-profile.example.json`。未指定时使用通用名称排序。
+- `presets.profile`：可选作品排序、`work_dirs` 目录名映射与批量预设默认参数，示例见 `config/voice-profile.example.json`。未指定时使用通用名称排序。
 
 已使用工作台的用户应保留原 `data/` 和私有配置；不要用示例覆盖现有文件。配置化不会重建数据库，也不改写已有预设、Caption、替换规则或历史记录。
 
@@ -59,6 +59,12 @@
 - 结果直接写入指定目录，每句保留一个当前版本；可打开目录或在资源管理器中定位音频。
 - 当前选中音频不自动过期，被替换或删除台词的旧音频保留7天；文本、配置、历史长期保留。
 - 日志轮转与历史清理由工作台管理。一个数据目录只运行一个业务worker。
+
+## 浏览器应用连接（SillyTavern）
+
+SillyTavern 的服务地址填写 `http://127.0.0.1:8999/v1`。在工作台的 `config.local.toml` 的 `[workbench]` 分组加入 `cors_origins = ["http://127.0.0.1:8820"]`，然后重启工作台。来源必须与 ST 地址栏的协议、主机和端口完全一致；`localhost` 与 `127.0.0.1` 是不同来源。
+
+也可用环境变量 `IRODORI_WORKBENCH_CORS_ORIGINS` 提供 JSON 数组覆盖。默认不放行额外来源，仅接受明确的本机来源，不支持 `*`。底层 Server 的 `IRODORI_CORS_ORIGINS` 不替代工作台的跨域配置。
 
 ## 外部应用 API
 

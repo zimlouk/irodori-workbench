@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend/src'))
 from irodori_workbench.logs import ProcessLog, cleanup_logs
-from irodori_workbench.settings import load_settings
+from irodori_workbench.settings import base_model_problems, load_settings
 
 PORT = int(os.environ.get('IRODORI_WORKBENCH_PORT', '8999'))
 URL = f"http://127.0.0.1:{PORT}"
@@ -83,40 +83,39 @@ def start_server(env, logs, stack):
     if problems:
         say('推理配置未完成：' + '；'.join(problems))
         return None
-    server_dir, interpreter = settings.server_dir, settings.runtime_python
-    server_env = env.copy()
-    server_env.pop("PYTHONPATH", None)
-    server_env["IRODORI_MAX_CONCURRENT_SYNTHESIS"] = "1"
-    server_env["IRODORI_PRELOAD"] = "false"
-    server_env['PYTHONUNBUFFERED'] = '1'
     say('正在启动推理服务；首次导入 PyTorch 需要一些时间，工作台页面已经可用。')
-    arguments = [str(interpreter), '-u', str(ROOT/'scripts/run_inference.py'),
-                 '--server-dir', str(server_dir), '--host', parsed.hostname, '--port', str(inference_port)]
-    for flag, path in [('--runtime-dir', settings.runtime_dir), ('--model-home', settings.model_home),
-                       ('--checkpoint', settings.checkpoint), ('--codec', settings.codec),
-                       ('--env-file', settings.env_file), ('--dependency-site-packages', settings.dependency_site_packages)]:
-        if path:
-            arguments += [flag, str(path)]
-    child = launch(arguments,
-                  server_dir, server_env, logs / 'inference.log', '推理', stack)
-    (logs.parent / "inference.pid").write_text(str(child.pid))
+    try:
+        req = Request(URL + '/api/v1/base-models/start', data=b'{}',
+                      headers={'Content-Type': 'application/json'}, method='POST')
+        with urlopen(req, timeout=10) as response:
+            start_info = json.load(response)
+    except Exception as exc:
+        say(f'请求工作台启动推理服务失败：{exc}')
+        return None
+    active_name = start_info.get('active_name') or start_info.get('active_id') or '默认底模'
+    say(f'当前激活底模：{active_name}（可在工作台页内热切换）。')
     started = time.monotonic()
     next_notice = started
     while time.monotonic() - started < 120:
-        if child.poll() is not None:
-            print("Inference startup failed; see", logs / "inference.log", flush=True)
-            return child
         try:
             server_status()
             say('推理服务已就绪；模型会在首次生成时加载。')
-            return child
+            return 'managed'
         except Exception:
+            try:
+                with urlopen(URL + '/api/v1/base-models', timeout=2) as resp:
+                    bm = json.load(resp)
+                if bm.get('switch_error') and not bm.get('switching'):
+                    print('Inference startup failed:', bm['switch_error'], flush=True)
+                    return 'managed'
+            except Exception:
+                pass
             if time.monotonic() >= next_notice:
                 say(f'推理服务正在初始化… 已等待 {int(time.monotonic() - started)} 秒')
                 next_notice = time.monotonic() + 3
             time.sleep(0.5)
     print("Inference startup is still pending; see", logs / "inference.log", flush=True)
-    return child
+    return 'managed'
 
 
 def healthy():
@@ -130,20 +129,15 @@ def healthy():
 
 
 def managed_problems(settings):
+    models = settings.base_models()
+    if not models:
+        return ['请配置 inference.models，或提供 server_dir/python/checkpoint/env_file']
     problems = []
-    if not settings.runtime_python or not settings.runtime_python.is_file():
-        problems.append('inference.python 不是有效解释器')
-    if not settings.server_dir or not (settings.server_dir/'src/irodori_openai_tts/app.py').is_file():
-        problems.append('inference.server_dir 缺少 Server 源码')
-    for name, path in [('runtime_dir', settings.runtime_dir), ('model_home', settings.model_home),
-                       ('dependency_site_packages', settings.dependency_site_packages)]:
-        if path and not path.is_dir():
-            problems.append(f'inference.{name} 目录不存在')
-    for name, path in [('checkpoint', settings.checkpoint), ('codec', settings.codec), ('env_file', settings.env_file)]:
-        if path and not path.is_file():
-            problems.append(f'inference.{name} 文件不存在')
-    if not (settings.checkpoint and settings.codec) and not settings.env_file:
-        problems.append('请配置 checkpoint/codec，或指定包含模型路径的 env_file')
+    for spec in models:
+        spec_problems = base_model_problems(spec)
+        if spec_problems:
+            prefix = f'[{spec.id}] ' if len(models) > 1 else ''
+            problems.extend(prefix + item for item in spec_problems)
     return problems
 
 
@@ -223,9 +217,30 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            if inference_child == 'managed' and child.poll() is None:
+                next_notice = 0
+                for _ in range(60):
+                    try:
+                        state = server_status()["runtime"]
+                        if state["busy"] or state["loading"]:
+                            if time.monotonic() >= next_notice:
+                                say('正在等待当前推理结束后关闭服务…')
+                                next_notice = time.monotonic() + 5
+                            time.sleep(1)
+                            continue
+                        break
+                    except Exception:
+                        break
+                try:
+                    req = Request(URL + '/api/v1/base-models/stop', data=b'{}',
+                                  headers={'Content-Type': 'application/json'}, method='POST')
+                    with urlopen(req, timeout=15):
+                        pass
+                except Exception:
+                    pass
             if child.poll() is None:
                 terminate_owned(child)
-            if inference_child and inference_child.poll() is None:
+            if inference_child and inference_child != 'managed' and inference_child.poll() is None:
                 # Keep the pipe reader alive until this process's current inference ends.
                 # Closing it while the GPU is busy can break the child's stdout.
                 next_notice = 0

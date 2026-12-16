@@ -345,6 +345,8 @@ export function useProjectEditor(options: UseProjectEditorOptions) {
         lora_id: preset.config.lora_id,
         reference_asset_ids: [...preset.config.reference_asset_ids],
         caption: preset.config.caption,
+        voice_caption: preset.config.voice_caption ?? '',
+        style_caption: preset.config.style_caption ?? '',
         parameters: { ...preset.config.parameters },
       }
     }
@@ -354,6 +356,8 @@ export function useProjectEditor(options: UseProjectEditorOptions) {
         lora_id: base.default_snapshot.config.lora_id,
         reference_asset_ids: [...base.default_snapshot.config.reference_asset_ids],
         caption: base.default_snapshot.config.caption,
+        voice_caption: base.default_snapshot.config.voice_caption ?? '',
+        style_caption: base.default_snapshot.config.style_caption ?? '',
         parameters: { ...base.default_snapshot.config.parameters },
       }
     }

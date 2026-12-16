@@ -8,6 +8,7 @@ export function voiceSignature(config: P2Config): string {
     if (parameters[spec.key] == null) delete parameters[spec.key]
   }
   return JSON.stringify([config.lora_id, config.reference_asset_ids, config.caption,
+    config.voice_caption ?? '', config.style_caption ?? '',
     Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b))])
 }
 
@@ -28,5 +29,6 @@ export function voiceOverrides(config: P2Config): P2Overrides {
     if (!(spec.key in parameters)) Object.assign(parameters, { [spec.key]: null })
   }
   return { lora_id: config.lora_id, reference_asset_ids: [...config.reference_asset_ids],
-    caption: config.caption, parameters }
+    caption: config.caption, voice_caption: config.voice_caption ?? '',
+    style_caption: config.style_caption ?? '', parameters }
 }

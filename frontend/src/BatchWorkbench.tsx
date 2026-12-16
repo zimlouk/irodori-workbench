@@ -6,8 +6,10 @@ import {
   fetchLoras,
   fetchStatus,
   isAbortError,
+  selectBaseModel,
+  startBaseModel,
 } from './api'
-import type { Asset, Lora, ServiceStatus } from './types'
+import type { Asset, BaseModelFamily, Lora, ServiceStatus } from './types'
 import {
   createPreset,
   deletePreset,
@@ -99,9 +101,12 @@ export default function BatchWorkbench() {
   const [statusLoading, setStatusLoading] = useState(true)
   const [statusError, setStatusError] = useState<string | null>(null)
   const [statusVersion, setStatusVersion] = useState(0)
+  const [switchingBaseModel, setSwitchingBaseModel] = useState(false)
+  const nextSwitchingRef = useRef(false)
 
   const [loras, setLoras] = useState<Lora[]>([])
   const [lorasError, setLorasError] = useState<string | null>(null)
+  const [lorasVersion, setLorasVersion] = useState(0)
 
   const [assets, setAssets] = useState<Asset[]>([])
   const [assetsLoading, setAssetsLoading] = useState(true)
@@ -126,6 +131,7 @@ export default function BatchWorkbench() {
         const next = await fetchStatus(controller.signal)
         if (!active) return
         setStatus(next)
+        nextSwitchingRef.current = next.base_models?.switching === true
         setStatusError(null)
       } catch (error) {
         if (!active || isAbortError(error)) return
@@ -133,7 +139,10 @@ export default function BatchWorkbench() {
       } finally {
         if (active) {
           setStatusLoading(false)
-          timer = window.setTimeout(() => void poll(), 5000)
+          const fastPoll =
+            switchingBaseModel ||
+            nextSwitchingRef.current
+          timer = window.setTimeout(() => void poll(), fastPoll ? 1500 : 5000)
         }
       }
     }
@@ -144,7 +153,7 @@ export default function BatchWorkbench() {
       controller?.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [statusVersion])
+  }, [statusVersion, switchingBaseModel])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -162,7 +171,7 @@ export default function BatchWorkbench() {
       active = false
       controller.abort()
     }
-  }, [])
+  }, [lorasVersion])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -208,15 +217,24 @@ export default function BatchWorkbench() {
     }
   }, [presetsVersion])
 
+  nextSwitchingRef.current = status?.base_models?.switching === true
+
+  const baseModels = status?.base_models ?? null
+  const activeFamily: BaseModelFamily =
+    baseModels?.active_family ?? status?.inference.capabilities?.model_family ?? 'v4'
+  const isSwitching = switchingBaseModel || baseModels?.switching === true
+
   const inferenceBlocked = statusLoading
     ? '正在读取服务状态，暂不能生成。'
     : statusError
       ? '无法确认推理服务状态，暂不能生成。'
       : !status
         ? '服务状态未知，暂不能生成。'
-        : !status.inference.available
-          ? status.inference.error ?? '推理服务当前不可用，暂不能生成。'
-          : null
+        : isSwitching
+          ? '正在切换底模并重启推理服务，请稍候就绪后再生成。'
+          : !status.inference.available
+            ? status.inference.error ?? '推理服务当前不可用，暂不能生成。'
+            : null
 
   const canGenerate =
     inferenceBlocked === null &&
@@ -341,6 +359,63 @@ export default function BatchWorkbench() {
     }
   }
 
+  async function handleSelectBaseModel(modelId: string): Promise<void> {
+    if (!modelId || isSwitching) return
+    const target = baseModels?.items.find((item) => item.id === modelId)
+    setSwitchingBaseModel(true)
+    try {
+      const next = await selectBaseModel(modelId)
+      setStatus((current) =>
+        current ? { ...current, base_models: next } : current,
+      )
+      setStatusVersion((value) => value + 1)
+      setLorasVersion((value) => value + 1)
+      const selectedLora = loras.find((item) => item.id === state.config.lora_id)
+      const loraMismatch =
+        selectedLora &&
+        target &&
+        (selectedLora.model_family ?? 'v4') !== target.family
+      if (next.switching) {
+        core.setNotice(
+          '已开始切换到底模「' +
+            (target?.name ?? modelId) +
+            '」，正在重启托管推理服务…' +
+            (loraMismatch ? '（当前选中的 LoRA 版本与新底模不兼容，请切回基础模型或更换 LoRA。）' : ''),
+          loraMismatch ? 'warning' : 'info',
+        )
+      } else {
+        core.setNotice(
+          '当前底模已设为「' +
+            (target?.name ?? modelId) +
+            '」。' +
+            (loraMismatch ? '当前选中的 LoRA 与该底模不兼容，请切回基础模型或更换 LoRA。' : ''),
+          loraMismatch ? 'warning' : 'success',
+        )
+      }
+    } catch (error) {
+      core.setNotice('切换底模失败：' + errorMessage(error), 'error')
+    } finally {
+      setSwitchingBaseModel(false)
+    }
+  }
+
+  async function handleStartInference(): Promise<void> {
+    if (isSwitching) return
+    setSwitchingBaseModel(true)
+    try {
+      const next = await startBaseModel()
+      setStatus((current) =>
+        current ? { ...current, base_models: next } : current,
+      )
+      setStatusVersion((value) => value + 1)
+      core.setNotice('已触发托管推理服务启动，请稍候就绪。', 'info')
+    } catch (error) {
+      core.setNotice('启动推理服务失败：' + errorMessage(error), 'error')
+    } finally {
+      setSwitchingBaseModel(false)
+    }
+  }
+
   function handleAssetUploaded(asset: Asset): void {
     setAssets((items) => [asset, ...items.filter((item) => item.id !== asset.id)])
     core.setNotice('已上传素材「' + asset.name + '」。', 'success')
@@ -423,6 +498,68 @@ export default function BatchWorkbench() {
             >
               重新读取状态
             </button>
+          ) : null}
+          {baseModels && baseModels.items.length > 0 ? (
+            <div className="batch-base-model-bar">
+              <label htmlFor="batch-base-model-select">
+                当前底模
+                <span className={'batch-family-pill ' + activeFamily}>
+                  {activeFamily.toUpperCase()}
+                </span>
+              </label>
+              <select
+                id="batch-base-model-select"
+                value={baseModels.target_id ?? baseModels.active_id ?? ''}
+                disabled={
+                  isSwitching ||
+                  !baseModels.can_switch ||
+                  core.busy > 0 ||
+                  activeSegments > 0
+                }
+                onChange={(event) => void handleSelectBaseModel(event.target.value)}
+                aria-label="选择推理底模"
+              >
+                {baseModels.items.map((item) => (
+                  <option
+                    key={item.id}
+                    value={item.id}
+                    disabled={!item.available}
+                  >
+                    {item.name} [{item.family.toUpperCase()}]
+                    {item.available ? '' : '（配置不可用）'}
+                  </option>
+                ))}
+              </select>
+              {isSwitching ? (
+                <span className="batch-base-model-status">正在重启推理服务…</span>
+              ) : null}
+              {!isSwitching &&
+              status?.mode === 'irodori' &&
+              !status.inference.available &&
+              baseModels.launch_mode === 'managed' &&
+              baseModels.can_switch ? (
+                <button
+                  className="quiet-button accent"
+                  type="button"
+                  onClick={() => void handleStartInference()}
+                >
+                  启动推理服务
+                </button>
+              ) : null}
+              {baseModels.switch_error ? (
+                <span className="batch-base-model-error" role="alert">
+                  {baseModels.switch_error}
+                </span>
+              ) : !baseModels.can_switch && baseModels.cannot_switch_reason ? (
+                <span className="batch-base-model-hint">
+                  {baseModels.cannot_switch_reason}
+                </span>
+              ) : activeSegments > 0 ? (
+                <span className="batch-base-model-hint">
+                  生成队列运行中，完成后可切换底模
+                </span>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </section>
@@ -519,6 +656,7 @@ export default function BatchWorkbench() {
           outputDir={state.outputDir}
           assets={assets}
           loras={loras}
+          activeFamily={activeFamily}
           presets={presets}
           presetsLoading={presetsLoading}
           presetsError={presetsError}
@@ -535,6 +673,7 @@ export default function BatchWorkbench() {
           onDeletePreset={handleDeletePreset}
           onPresetOrderSaved={setPresets}
           onRefreshAssets={() => setAssetsVersion((value) => value + 1)}
+          onRefreshLoras={() => setLorasVersion((value) => value + 1)}
           onAssetUploaded={handleAssetUploaded}
           onRenameAsset={handleRenameAsset}
         />
@@ -600,6 +739,7 @@ export default function BatchWorkbench() {
           overridesDirty={state.overridesDirty}
           assets={assets}
           loras={loras}
+          activeFamily={activeFamily}
           busy={core.busy > 0}
           savePaused={core.savePaused}
           onReroll={(segmentId) => void core.rerollSegment(segmentId)}

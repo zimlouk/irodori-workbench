@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import type { Asset, Lora } from '../types'
+import type { Asset, BaseModelFamily, Lora } from '../types'
 import type { P2Overrides, P2Preset } from '../p2-api'
 import type { Batch, BatchJob, BatchSegment } from '../batch-api'
 import { ConfigSummary, OverridesEditor } from '../p2/ConfigEditor'
@@ -22,6 +22,7 @@ interface ResultPanelProps {
   overridesDirty: Record<string, boolean>
   assets: Asset[]
   loras: Lora[]
+  activeFamily?: BaseModelFamily
   busy: boolean
   savePaused: boolean
   onReroll: (segmentId: string) => void
@@ -39,6 +40,7 @@ export function ResultPanel({
   overridesDirty,
   assets,
   loras,
+  activeFamily = 'v4',
   busy,
   savePaused,
   onReroll,
@@ -293,6 +295,7 @@ export function ResultPanel({
                       onChange={(next) => onOverrideChange(segment.id, next)}
                       assets={assets}
                       loras={loras}
+                      activeFamily={activeFamily}
                       idPrefix={'batch-segment-' + segment.id}
                       disabled={false}
                     />
@@ -302,6 +305,7 @@ export function ResultPanel({
                         config={effective}
                         assets={assets}
                         loras={loras}
+                        activeFamily={activeFamily}
                       />
                     </details>
                   </div>

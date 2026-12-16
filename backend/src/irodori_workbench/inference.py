@@ -66,13 +66,51 @@ class IrodoriInferenceAdapter:
 
     def synthesize(self, output: Path, config: dict) -> dict:
         capabilities = self.capabilities()
+        model_family = capabilities.get("model_family") or "v4"
+        lora_path = config.get("lora_path")
+        lora_family = config.get("lora_family")
+        if lora_path and lora_family and lora_family != model_family:
+            raise ValueError(
+                f"所选 LoRA 属于 {lora_family} 版本，与当前激活的 {model_family} 底模不兼容；"
+                "请切换匹配的底模，或将 LoRA 设为“基础模型（不加载 LoRA）”。"
+            )
         # Optional unset UI fields must not mask options frozen from compatible API calls.
         options = {**config.get('runtime_options', {}),
                    **{key: value for key, value in config['parameters'].items()
                       if value is not None or key in {'seed', 'max_ref_seconds'}}}
-        options.update(ref_wavs=config["reference_paths"], no_ref=not config["reference_paths"],
-                       lora_adapter=config["lora_path"] or "none", caption=config["caption"] or None,
-                       chunking_enabled=False)
+        ref_paths = list(config.get("reference_paths") or [])
+        if model_family == "v5":
+            for removed in ("caption", "cfg_scale_caption", "max_caption_len", "cfg_scale"):
+                options.pop(removed, None)
+            if options.get("cfg_guidance_mode") == "joint":
+                raise ValueError("v5 底模不支持 cfg_guidance_mode='joint'，请改为 independent 或 alternating")
+            voice_caption = (config.get("voice_caption") or "").strip() or None
+            style_caption = (config.get("style_caption") or "").strip() or None
+            if voice_caption and ref_paths:
+                raise ValueError("v5 模式下 Voice Caption（音色设计）与参考音频不能同时使用，请清空其中一项")
+            options.pop("ref_wavs", None)
+            options.pop("no_ref", None)
+            if ref_paths:
+                options["ref_wavs"] = ref_paths
+            else:
+                options["no_ref"] = True
+            if voice_caption:
+                options["voice_caption"] = voice_caption
+            else:
+                options.pop("voice_caption", None)
+            if style_caption:
+                options["style_caption"] = style_caption
+            else:
+                options.pop("style_caption", None)
+            options.update(lora_adapter=lora_path or "none", chunking_enabled=False)
+        else:
+            for v5_only in ("voice_caption", "style_caption", "cfg_scale_voice", "cfg_scale_style",
+                            "cfg_scale_tag", "cfg_min_t_voice", "cfg_min_t_style", "cfg_min_t_tag",
+                            "speaker_uncond_mode", "max_voice_len", "max_style_len"):
+                options.pop(v5_only, None)
+            options.update(ref_wavs=ref_paths, no_ref=not ref_paths,
+                           lora_adapter=lora_path or "none", caption=config.get("caption") or None,
+                           chunking_enabled=False)
         options.setdefault('num_candidates', 1)
         payload = {"model": capabilities["model"], "input": config["text"],
                    "voice": "none", "response_format": "wav", "speed": config.get('speed', 1), "irodori": options}
@@ -93,7 +131,7 @@ class IrodoriInferenceAdapter:
             if wav.getframerate() != metadata["sample_rate"] or wav.getnframes() <= 0:
                 raise ValueError("推理服务返回无效音频或不匹配的采样率")
         effective = metadata["effective_config"]
-        if effective.get("ref_wavs") != config["reference_paths"]:
+        if (effective.get("ref_wavs") or []) != ref_paths:
             raise ValueError("推理服务未保留有序参考列表，拒绝接收结果")
         # Frontend must not lose random 63-bit seeds to JavaScript number precision.
         metadata["used_seed"] = str(metadata["used_seed"])

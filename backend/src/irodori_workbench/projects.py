@@ -94,8 +94,10 @@ class Cancel(StrictModel):
 
 
 def preset_view(row):
-    return {key: getattr(row, key) for key in
+    data = {key: getattr(row, key) for key in
             ("id", "voice_name", "name", "version", "config", "created_at", "updated_at")}
+    data["config"] = config_dict(VoiceConfig.model_validate(data["config"]))
+    return data
 
 
 def snapshot(session, preset_id):
@@ -327,6 +329,9 @@ def register_project_routes(app, lora_settings, mode, job_view):
 
     @router.post("/projects/{project_id}/generate", status_code=202)
     def generate(project_id: str, body: Generate):
+        supervisor = getattr(app.state, "inference_supervisor", None)
+        if supervisor is not None and supervisor.switching:
+            raise HTTPException(409, "正在切换底模，请等待推理服务就绪后再提交生成")
         with writing() as session:
             row = get_project(session, project_id, body.revision)
             selected = pick_segments(row, body.segment_ids)

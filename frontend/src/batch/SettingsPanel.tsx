@@ -1,4 +1,4 @@
-import type { Asset, Lora } from '../types'
+import type { Asset, BaseModelFamily, Lora } from '../types'
 import type {
   P2Config,
   P2Preset,
@@ -11,7 +11,7 @@ import { cloneConfig } from './model'
 import { matchingVoice } from './voice-selection'
 import { PresetOptions } from './PresetOptions'
 import { PresetOrderPanel } from './PresetOrderPanel'
-import { loraLabel } from '../lora-label'
+import { LoraPicker } from '../LoraPicker'
 import './voice-settings.css'
 
 interface SettingsPanelProps {
@@ -19,6 +19,7 @@ interface SettingsPanelProps {
   outputDir: string
   assets: Asset[]
   loras: Lora[]
+  activeFamily?: BaseModelFamily
   presets: P2Preset[]
   presetsLoading: boolean
   presetsError: string | null
@@ -38,6 +39,7 @@ interface SettingsPanelProps {
   onDeletePreset?: (id: string, version: number) => Promise<boolean>
   onPresetOrderSaved: (presets:P2Preset[]) => void
   onRefreshAssets: () => void
+  onRefreshLoras?: () => void
   onAssetUploaded: (asset: Asset) => void
   onRenameAsset: (id: string, name: string) => Promise<boolean>
 }
@@ -47,6 +49,7 @@ export function SettingsPanel({
   outputDir,
   assets,
   loras,
+  activeFamily = 'v4',
   presets,
   presetsLoading,
   presetsError,
@@ -63,6 +66,7 @@ export function SettingsPanel({
   onDeletePreset,
   onPresetOrderSaved,
   onRefreshAssets,
+  onRefreshLoras,
   onAssetUploaded,
   onRenameAsset,
 }: SettingsPanelProps) {
@@ -72,6 +76,12 @@ export function SettingsPanel({
       : String(config.reference_asset_ids.length) + ' 个参考'
   const selectedVoice = matchingVoice(config, presets)
   const selectedLora = loras.find(item=>item.id===config.lora_id)
+  const compatibleLoras = loras.filter(item=>(item.model_family??'v4')===activeFamily)
+  const loraIncompatible = Boolean(selectedLora && (selectedLora.model_family??'v4')!==activeFamily)
+  const v5VoiceRefConflict =
+    activeFamily === 'v5' &&
+    config.reference_asset_ids.length > 0 &&
+    (config.voice_caption ?? '').trim().length > 0
 
   function loadPreset(id: string): void {
     const preset = presets.find((item) => item.id === id)
@@ -109,31 +119,109 @@ export function SettingsPanel({
           <small className="batch-hint">载入预设会复制模型、参考、Caption 和参数。</small>
         </label>
         <div className="batch-field voice-settings-model">
-          <label htmlFor="batch-current-lora">当前 LoRA / 训练版本</label>
-          <select id="batch-current-lora" value={config.lora_id??''} disabled={busy}
-            onChange={event=>onConfigChange({...config,lora_id:event.target.value||null})}>
-            <option value="">基础模型（不加载 LoRA）</option>
-            {config.lora_id&&!selectedLora?<option value={config.lora_id}>未找到当前 LoRA</option>:null}
-            {loras.map(item=><option key={item.id} value={item.id} disabled={!item.available}>
-              {loraLabel(item)}{item.available?'':'（不可用）'}
-            </option>)}
-          </select>
+          <div className="voice-settings-model-head">
+            <label htmlFor="batch-current-lora">当前 LoRA / 训练版本（{activeFamily.toUpperCase()}）</label>
+            {onRefreshLoras ? (
+              <button
+                className="quiet-button voice-settings-refresh"
+                type="button"
+                disabled={busy}
+                onClick={onRefreshLoras}
+                title="重新扫描 lora_output 目录下的 LoRA 与 checkpoint"
+              >
+                刷新模型
+              </button>
+            ) : null}
+          </div>
+          <LoraPicker
+            id="batch-current-lora"
+            value={config.lora_id}
+            loras={loras}
+            activeFamily={activeFamily}
+            disabled={busy}
+            unknownOptionLabel={() => '未找到当前 LoRA'}
+            onChange={(loraId) => onConfigChange({ ...config, lora_id: loraId })}
+          />
           <small title={selectedLora?.relative_path}>
-            {selectedLora?.relative_path??(config.lora_id?'当前模型不在可用目录中':'使用基础模型')}
+            {selectedLora?.relative_path??(config.lora_id?'当前模型不在可用目录中':compatibleLoras.length===0&&activeFamily==='v5'?'当前无 v5 LoRA，直接使用 5-Small 基础模型':'使用基础模型')}
           </small>
+          {loraIncompatible ? (
+            <div className="batch-inline-conflict" role="alert">
+              <span>所选 LoRA 为 {selectedLora?.model_family ?? 'v4'} 版本，与当前 {activeFamily} 底模不兼容。</span>
+              <button
+                className="quiet-button"
+                type="button"
+                disabled={busy}
+                onClick={() => onConfigChange({ ...config, lora_id: null })}
+              >
+                切回基础模型
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 
-      <div className="batch-caption-card">
-        <div className="batch-caption-heading">
-          <label htmlFor="batch-caption">整批 Caption</label>
-          <span>未单独覆盖的句子使用此处</span>
+      {activeFamily !== 'v5' ? (
+        <div className="batch-caption-card">
+          <div className="batch-caption-heading">
+            <label htmlFor="batch-caption">整批 Caption</label>
+            <span>未单独覆盖的句子使用此处</span>
+          </div>
+          <textarea id="batch-caption" rows={2} value={config.caption}
+            onChange={event=>onConfigChange({...config,caption:event.target.value})}
+            placeholder="描述声音、情绪或语气；可选，留空清除" />
+          <p className="batch-caption-help">载入常用音色会填入其 Caption；修改此处只影响当前整批，不会改写预设。参考音频：{referenceLabel}。</p>
         </div>
-        <textarea id="batch-caption" rows={2} value={config.caption}
-          onChange={event=>onConfigChange({...config,caption:event.target.value})}
-          placeholder="描述声音、情绪或语气；可选，留空清除" />
-        <p className="batch-caption-help">载入常用音色会填入其 Caption；修改此处只影响当前整批，不会改写预设。参考音频：{referenceLabel}。</p>
-      </div>
+      ) : (
+        <div className="batch-caption-card batch-v5-captions">
+          <div className="batch-v5-caption-grid">
+            <div className="batch-v5-caption-field">
+              <div className="batch-caption-heading">
+                <label htmlFor="batch-style-caption">整批 Style Caption（语气／风格）</label>
+                <span>可与参考音频或 Voice Caption 共用</span>
+              </div>
+              <textarea id="batch-style-caption" rows={2} value={config.style_caption ?? ''}
+                onChange={event=>onConfigChange({...config,style_caption:event.target.value})}
+                placeholder="描述整句情绪、语速和演绎方式（如：落ち着いた丁寧な口調 / gentle, breathy）" />
+            </div>
+            <div className="batch-v5-caption-field">
+              <div className="batch-caption-heading">
+                <label htmlFor="batch-voice-caption">整批 Voice Caption（音色设计）</label>
+                <span>无参考音频时生效，与参考音频互斥</span>
+              </div>
+              <textarea id="batch-voice-caption" rows={2} value={config.voice_caption ?? ''}
+                onChange={event=>onConfigChange({...config,voice_caption:event.target.value})}
+                placeholder="用日语或英语描述说话人声线（需清空参考音频后生效）" />
+            </div>
+          </div>
+          {v5VoiceRefConflict ? (
+            <div className="batch-inline-conflict" role="alert">
+              <span>v5 模式下 Voice Caption 与参考音频（当前 {referenceLabel}）不能同时使用，请清空其中一项。</span>
+              <div className="batch-inline-conflict-actions">
+                <button
+                  className="quiet-button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onConfigChange({ ...config, reference_asset_ids: [] })}
+                >
+                  清空参考音频
+                </button>
+                <button
+                  className="quiet-button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onConfigChange({ ...config, voice_caption: '' })}
+                >
+                  清空 Voice Caption
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <p className="batch-caption-help batch-v5-tag-hint">
+            v5 文本内联标签：<code>&lt;whisper&gt;…&lt;/whisper&gt;</code>、<code>&lt;emphasis&gt;</code>、<code>&lt;soft&gt;</code>、<code>&lt;fast&gt;</code>、<code>&lt;slow&gt;</code>、<code>&lt;stress&gt;</code>、<code>&lt;forceful&gt;</code>，或自由描述如 <code>[soft breathy giggle]</code>。当前参考音频：{referenceLabel}。
+          </p>
+        </div>
+      )}
 
       <details className="batch-settings-details">
         <summary>展开生成参数与参考顺序</summary>
@@ -142,6 +230,7 @@ export function SettingsPanel({
           onChange={onConfigChange}
           assets={assets}
           loras={loras}
+          activeFamily={activeFamily}
           idPrefix="batch-global"
           disabled={false}
           showCaption={false}
@@ -158,6 +247,7 @@ export function SettingsPanel({
             presets={presets}
             assets={assets}
             loras={loras}
+            activeFamily={activeFamily}
             loading={presetsLoading}
             error={presetsError}
             busy={busy}

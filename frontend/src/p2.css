@@ -184,6 +184,10 @@
   gap: 6px;
 }
 
+.p2-workbench .p2-field-lora {
+  grid-column: 1 / -1;
+}
+
 .p2-workbench .p2-field > label,
 .p2-workbench .p2-label-row label,
 .p2-workbench .p2-reference-picker label,

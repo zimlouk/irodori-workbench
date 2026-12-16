@@ -29,6 +29,8 @@ export interface P2Config {
   lora_id: string | null
   reference_asset_ids: string[]
   caption: string
+  voice_caption: string
+  style_caption: string
   parameters: P2ConfigParameters
 }
 
@@ -36,6 +38,8 @@ export interface P2Overrides {
   lora_id?: string | null
   reference_asset_ids?: string[]
   caption?: string
+  voice_caption?: string
+  style_caption?: string
   parameters?: Partial<P2ConfigParameters>
 }
 
@@ -241,10 +245,28 @@ export function parseConfig(value: unknown): P2Config | null {
     return null
   }
 
+  const voiceCaption =
+    value.voice_caption === undefined
+      ? ''
+      : typeof value.voice_caption === 'string'
+        ? value.voice_caption
+        : null
+  const styleCaption =
+    value.style_caption === undefined
+      ? ''
+      : typeof value.style_caption === 'string'
+        ? value.style_caption
+        : null
+  if (voiceCaption === null || styleCaption === null) {
+    return null
+  }
+
   return {
     lora_id: value.lora_id,
     reference_asset_ids: [...value.reference_asset_ids],
     caption: value.caption,
+    voice_caption: voiceCaption,
+    style_caption: styleCaption,
     parameters: {
       ...advanced,
       num_steps: parameters.num_steps,
@@ -281,6 +303,18 @@ export function parseOverrides(value: unknown): P2Overrides | null {
       return null
     }
     overrides.caption = value.caption
+  }
+  if (hasOwn(value, 'voice_caption')) {
+    if (typeof value.voice_caption !== 'string') {
+      return null
+    }
+    overrides.voice_caption = value.voice_caption
+  }
+  if (hasOwn(value, 'style_caption')) {
+    if (typeof value.style_caption !== 'string') {
+      return null
+    }
+    overrides.style_caption = value.style_caption
   }
   if (hasOwn(value, 'parameters')) {
     if (!isRecord(value.parameters)) {

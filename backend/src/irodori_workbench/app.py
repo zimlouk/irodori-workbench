@@ -12,11 +12,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, update
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .inference import FakeInferenceAdapter, IrodoriInferenceAdapter, InferenceUncertain
-from .storage import Job, Asset, open_store, utc_now
+from .inference_process import ManagedInferenceSupervisor
+from .storage import Job, Asset, Preference, open_store, utc_now
 from .catalog import inspect_wav, lora_catalog
 from .configuration import CreateJob
 from .projects import register_project_routes, complete_project_attempt
@@ -45,13 +47,20 @@ def job_view(job: Job) -> dict:
             "audio_url": f"/api/v1/jobs/{job.id}/audio" if job.audio_file else None}
 
 
+class SelectBaseModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_id: str = Field(min_length=1, max_length=100)
+
+
 def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path | None = None) -> FastAPI:
     settings = load_settings()
     data_dir = data_dir or settings.data_dir
     mode = settings.mode
+    injected_adapter = adapter is not None
     adapter = adapter or (FakeInferenceAdapter() if mode == "fake" else IrodoriInferenceAdapter(settings.server_url, settings.api_key))
     mode = getattr(adapter, "kind", "fake")
     lora_settings = lora_settings or settings.lora_settings
+    supervisor = ManagedInferenceSupervisor(settings, data_dir, adapter, enabled=(not injected_adapter))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -60,6 +69,7 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
         output_dir.mkdir(exist_ok=True)
         app.state.sessions = sessions
         app.state.adapter = adapter
+        app.state.inference_supervisor = supervisor
         app.state.write_lock = RLock()
         app.state.output_dir = output_dir
         app.state.asset_dir = data_dir / "assets"
@@ -69,12 +79,21 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
         with sessions.begin() as session:
             session.execute(update(Job).where(Job.status.in_(["pending", "running"])).values(
                 status="interrupted", error="服务重启，任务结果未确认；请检查历史后手动重试"))
+            saved_model = session.get(Preference, "base-model")
+            saved_id = (saved_model.document or {}).get("model_id") if saved_model else None
+            supervisor.set_initial_model(saved_id)
         stop = asyncio.Event()
         with app.state.write_lock, sessions.begin() as session:
             app.state.batch_service.migrate_projects(session)
 
         async def run_jobs():
             while not stop.is_set():
+                if supervisor.switching:
+                    try:
+                        await asyncio.wait_for(stop.wait(), timeout=0.5)
+                    except TimeoutError:
+                        pass
+                    continue
                 with sessions.begin() as session:
                     job = session.scalar(select(Job).where(Job.status == "pending")
                                          .order_by(Job.priority.desc(), Job.created_at, Job.id).limit(1))
@@ -94,6 +113,8 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
                             pass
                         continue
                 with app.state.write_lock, sessions.begin() as session:
+                    if supervisor.switching:
+                        continue
                     # A high-priority request may have arrived during capability lookup.
                     job = session.scalar(select(Job).where(Job.status == 'pending')
                                          .order_by(Job.priority.desc(), Job.created_at, Job.id).limit(1))
@@ -139,6 +160,7 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
             stop.set()
             await worker
             await maintenance
+            await asyncio.to_thread(supervisor.stop, wait_idle_seconds=30.0)
             engine.dispose()
             if hasattr(adapter, "close"):
                 adapter.close()
@@ -158,9 +180,14 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
             allowed = settings.allowed_origins
             if origin and origin not in allowed:
                 return JSONResponse({"detail": "不允许的页面来源"}, status_code=403)
-            if request.headers.get("sec-fetch-site") == "cross-site":
+            if request.headers.get("sec-fetch-site") == "cross-site" and origin not in settings.cors_origins:
                 return JSONResponse({"detail": "不允许跨站写入"}, status_code=403)
         return await call_next(request)
+
+    app.add_middleware(CORSMiddleware, allow_origins=sorted(settings.allowed_origins),
+                       allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+                       allow_headers=['Content-Type', 'Authorization'],
+                       expose_headers=['X-Job-Id', 'X-Preset-Version', 'Content-Disposition'])
 
     @app.get('/api/v1/health')
     def health():
@@ -172,7 +199,62 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
             session.execute(select(1))
         inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
         return {"service": "irodori-workbench", "mode": mode, "database": "ok",
-                "inference": inference, "version": "0.4.0"}
+                "inference": inference, "base_models": supervisor.snapshot(inference), "version": "0.5.0"}
+
+    @app.get("/api/v1/base-models")
+    def list_base_models():
+        inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
+        return supervisor.snapshot(inference)
+
+    @app.post("/api/v1/base-models/start", status_code=202)
+    def start_base_model():
+        if mode != "irodori":
+            return JSONResponse(supervisor.snapshot({"available": True, "kind": mode}), status_code=200)
+        return supervisor.ensure_started()
+
+    @app.post("/api/v1/base-models/stop")
+    def stop_base_model():
+        if mode == "irodori" and supervisor.owns_process():
+            state = adapter.status() if hasattr(adapter, "status") else {"available": False}
+            runtime = (state.get("capabilities") or {}).get("runtime") or {}
+            if runtime.get("busy") or runtime.get("loading"):
+                raise HTTPException(409, "当前推理服务正在执行生成或加载模型，暂不能停止")
+        supervisor.stop()
+        return {"stopped": True}
+
+    @app.post("/api/v1/base-models/select", status_code=202)
+    def select_base_model(body: SelectBaseModel):
+        from .settings import base_model_problems
+        spec = settings.resolve_base_model(body.model_id)
+        if spec is None:
+            raise HTTPException(404, f"未找到指定的底模配置：{body.model_id}")
+        if mode == "irodori":
+            problems = base_model_problems(spec)
+            if problems:
+                raise HTTPException(422, "底模配置不完整：" + "；".join(problems))
+        with app.state.write_lock, app.state.sessions.begin() as session:
+            active_jobs = session.scalar(select(Job.id).where(Job.status.in_(["pending", "running"])).limit(1))
+            if active_jobs is not None:
+                raise HTTPException(409, "当前队列仍有待生成或生成中的任务，请等待完成或取消队列后再切换底模")
+            inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
+            snap = supervisor.snapshot(inference)
+            if not snap["can_switch"]:
+                raise HTTPException(409, snap["cannot_switch_reason"] or "当前无法切换底模")
+            if mode == "irodori":
+                runtime = (inference.get("capabilities") or {}).get("runtime") or {}
+                if inference.get("available") and (runtime.get("busy") or runtime.get("loading")):
+                    raise HTTPException(409, "推理服务正在生成或加载模型，请等待空闲后再切换底模")
+            pref = session.get(Preference, "base-model")
+            if pref is None:
+                session.add(Preference(id="base-model", revision=1, document={"model_id": spec.id}))
+            else:
+                pref.document = {"model_id": spec.id}
+                pref.revision += 1
+            if mode == "irodori" and snap["active_id"] == spec.id and inference.get("available") and snap["owned"]:
+                return JSONResponse({**snap, "restarted": False}, status_code=200)
+            updated = supervisor.begin_switch(spec)
+            return JSONResponse({**updated, "restarted": mode == "irodori"},
+                                status_code=202 if mode == "irodori" else 200)
 
     @app.get("/api/v1/loras")
     def list_loras():

@@ -5,10 +5,12 @@ mode = "irodori" # Use "fake" to try the UI without a GPU/model.
 port = 8999
 dev_port = 5173
 data_dir = "./data"
+cors_origins = [] # Explicit local app origins, e.g. ["http://127.0.0.1:8820"] for SillyTavern.
 
 [inference]
 launch_mode = "external" # Connect to a running compatible local Server.
 url = "http://127.0.0.1:8998"
+default_model = "" # Optional default id from [[inference.models]].
 # For managed startup, set launch_mode="managed" and the following paths.
 server_dir = ""
 python = ""
@@ -18,6 +20,25 @@ checkpoint = ""
 codec = ""
 env_file = "" # Optional Server .env; do not commit private configuration.
 dependency_site_packages = "" # Optional legacy dependency fallback, never required for a clean install.
+
+# Optional selectable base models for managed mode (v4 and v5 can coexist):
+# [[inference.models]]
+# id = "v4.1-small"
+# name = "Irodori v4.1-Small"
+# family = "v4"
+# server_dir = ""
+# runtime_dir = ""
+# checkpoint = ""
+# env_file = ""
+#
+# [[inference.models]]
+# id = "v5-small"
+# name = "Irodori v5-Small"
+# family = "v5"
+# server_dir = ""
+# runtime_dir = ""
+# checkpoint = ""
+# env_file = ""
 
 [lora]
 root = "./models/loras"

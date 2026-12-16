@@ -18,10 +18,16 @@ class Parameters(BaseModel):
     cfg_scale_text: float | None = Field(default=None, ge=0, le=10)
     cfg_scale_caption: float | None = Field(default=None, ge=0, le=10)
     cfg_scale_speaker: float | None = Field(default=None, ge=0, le=10)
+    cfg_scale_voice: float | None = Field(default=None, ge=0, le=10)
+    cfg_scale_style: float | None = Field(default=None, ge=0, le=10)
+    cfg_scale_tag: float | None = Field(default=None, ge=0, le=10)
     cfg_guidance_mode: Literal['independent', 'joint', 'alternating'] | None = None
     cfg_scale: float | None = Field(default=None, ge=0, le=10)
     cfg_min_t: float | None = Field(default=None, ge=0, le=1)
     cfg_max_t: float | None = Field(default=None, ge=0, le=1)
+    cfg_min_t_voice: float | None = Field(default=None, ge=0, le=1)
+    cfg_min_t_style: float | None = Field(default=None, ge=0, le=1)
+    cfg_min_t_tag: float | None = Field(default=None, ge=0, le=1)
     seconds: float | None = Field(default=None, gt=0)
     duration_scale: float | None = Field(default=None, gt=0)
     min_seconds: float | None = Field(default=None, gt=0)
@@ -33,6 +39,7 @@ class Parameters(BaseModel):
     rescale_sigma: float | None = Field(default=None, gt=0)
     context_kv_cache: bool | None = None
     speaker_kv_scale: float | None = Field(default=None, gt=0)
+    speaker_uncond_mode: Literal['mask', 'noise'] | None = None
     ref_normalize_db: float | None = None
     ref_ensure_max: bool | None = None
     trim_tail: bool | None = None
@@ -43,6 +50,8 @@ class VoiceConfig(BaseModel):
     lora_id: str | None = None
     reference_asset_ids: list[str] = Field(default_factory=list, max_length=32)
     caption: str = Field(default="", max_length=2048)
+    voice_caption: str = Field(default="", max_length=2048)
+    style_caption: str = Field(default="", max_length=2048)
     parameters: Parameters = Field(default_factory=Parameters)
 
 
@@ -69,7 +78,7 @@ def config_dict(config: VoiceConfig) -> dict:
 
 def merge_config(base: dict, overrides: dict) -> dict:
     # Validate supplied fields without filling defaults into the override itself.
-    permitted = {"lora_id", "reference_asset_ids", "caption", "parameters"}
+    permitted = {"lora_id", "reference_asset_ids", "caption", "voice_caption", "style_caption", "parameters"}
     if set(overrides) - permitted:
         raise HTTPException(422, "未知的覆盖字段")
     merged = deepcopy(base)
@@ -108,4 +117,5 @@ def freeze_config(session, asset_dir, lora_settings, config: dict, text: str) ->
         paths.append(str((asset_dir / asset.filename).resolve()))
         hashes.append(asset.sha256)
     return {**config_dict(body), "lora_path": lora["path"] if lora else None,
+            "lora_family": lora.get("model_family") if lora else None,
             "reference_paths": paths, "reference_sha256": hashes}

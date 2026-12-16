@@ -2,79 +2,368 @@
 import hashlib
 import io
 import json
-import wave
 import os
 import re
+import wave
 from pathlib import Path
+
 from .settings import load_settings, voice_profile
+
+_VERSION_BUCKET_RE = re.compile(r'^v(\d+)$', re.IGNORECASE)
+_VERSION_SUFFIX_RE = re.compile(r'^(?P<stem>.+?)_v(?P<ver>\d+(?:_\d+)*)$', re.IGNORECASE)
+_PURE_VERSION_RE = re.compile(r'^v(?P<ver>\d+(?:_\d+)*)$', re.IGNORECASE)
+_CHECKPOINT_DIR_RE = re.compile(r'^checkpoint(?:_|$)', re.IGNORECASE)
+_BEST_VAL_RE = re.compile(r'^checkpoint_best_val_loss_(\d+)_(\d+(?:\.\d+)?)$', re.IGNORECASE)
+_STEP_CP_RE = re.compile(r'^checkpoint_(\d+)$', re.IGNORECASE)
+_META_V3_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v([0-3])(?:\b|[-_.])', re.IGNORECASE)
+_META_V5_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v5(?:\b|[-_.])', re.IGNORECASE)
+_META_V4_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v4(?:\b|[-_.])', re.IGNORECASE)
+
+
+def _is_adapter_dir(path: Path) -> bool:
+    return (path / 'adapter_config.json').is_file() and (path / 'adapter_model.safetensors').is_file()
+
+
+def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts: tuple[str, ...] = ()) -> str:
+    meta_path = checkpoint_dir / 'irodori_lora_metadata.json'
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            base_ref = str(
+                (meta.get('base_init') or {}).get('checkpoint_path')
+                or meta.get('base_model')
+                or ''
+            )
+            if _META_V3_RE.search(base_ref):
+                return 'v3'
+            if _META_V5_RE.search(base_ref):
+                return 'v5'
+            if _META_V4_RE.search(base_ref):
+                return 'v4'
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    parent_parts = rel_parts[:-1] if (rel_parts and _CHECKPOINT_DIR_RE.match(rel_parts[-1])) else rel_parts
+    for seg in parent_parts:
+        bm = _VERSION_BUCKET_RE.match(seg)
+        if bm and int(bm.group(1)) < 4:
+            return f'v{bm.group(1)}'
+        sm = _VERSION_SUFFIX_RE.match(seg)
+        if sm and int(sm.group('ver').split('_')[0]) < 4:
+            return f"v{sm.group('ver').split('_')[0]}"
+
+    cfg_path = checkpoint_dir / 'adapter_config.json'
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+            targets = cfg.get('target_modules') or []
+            if isinstance(targets, str):
+                targets = [targets]
+            joined = ' '.join(str(t) for t in targets)
+            if any(tok in joined for tok in ('wk_voice', 'wv_voice', 'wk_style', 'wv_style', 'wk_latent', 'wv_latent')):
+                return 'v5'
+            if any(tok in joined for tok in ('wk_caption', 'wv_caption')):
+                return 'v4'
+        except (OSError, ValueError, TypeError):
+            pass
+
+    for seg in parent_parts:
+        bm = _VERSION_BUCKET_RE.match(seg)
+        if bm and int(bm.group(1)) == 5:
+            return 'v5'
+        sm = _VERSION_SUFFIX_RE.match(seg)
+        if sm and int(sm.group('ver').split('_')[0]) == 5:
+            return 'v5'
+    if model_version.startswith('v5'):
+        return 'v5'
+    return 'v4'
+
+
+def _discover_adapter_dirs(root: Path) -> list[Path]:
+    found: list[Path] = []
+    if not root.is_dir():
+        return found
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        # Skip hidden/internal folders and unsupported legacy <v4 top-level buckets.
+        pruned = []
+        is_root = current == root
+        for name in sorted(dirnames):
+            if name.startswith('.') or name.startswith('_') or name == '__pycache__':
+                continue
+            if is_root:
+                bm = _VERSION_BUCKET_RE.match(name)
+                if bm and int(bm.group(1)) < 4:
+                    continue
+            pruned.append(name)
+        dirnames[:] = pruned
+        if 'adapter_config.json' in filenames and 'adapter_model.safetensors' in filenames:
+            resolved = current.resolve()
+            if resolved.is_relative_to(root):
+                found.append(resolved)
+    # Exclude parent dirs that merely mirror one of their child checkpoint_* dirs.
+    found_set = set(found)
+    ancestors = set()
+    for path in found_set:
+        for parent in path.parents:
+            if parent in found_set:
+                ancestors.add(parent)
+            if parent == root:
+                break
+    return sorted(found_set - ancestors)
+
+
+def _split_run_and_checkpoint(relative: Path) -> tuple[Path, str]:
+    parts = relative.parts
+    if len(parts) >= 2 and _CHECKPOINT_DIR_RE.match(parts[-1]):
+        return relative.parent, parts[-1]
+    return relative, relative.name
+
+
+def _version_tuple(version_str: str, model_family: str) -> tuple[int, ...]:
+    if version_str:
+        m = _PURE_VERSION_RE.match(version_str)
+        if m:
+            return tuple(int(part) for part in m.group('ver').split('_'))
+    return (5,) if model_family == 'v5' else (4,)
+
+
+def _version_desc_key(version_str: str, model_family: str) -> tuple:
+    nums = _version_tuple(version_str, model_family)
+    # Pad with trailing 0s after negating so v4_2 (-4, -2, 0...) sorts before v4 (-4, 0, 0...).
+    padded = tuple(-n for n in nums) + (0,) * max(0, 8 - len(nums))
+    return (*padded, -len(nums))
+
+
+def _checkpoint_sort_key(checkpoint_name: str) -> tuple:
+    low = checkpoint_name.lower()
+    if low == 'checkpoint_final':
+        return (0, 0.0, 0, low)
+    m_best = _BEST_VAL_RE.match(checkpoint_name)
+    if m_best:
+        step = int(m_best.group(1))
+        loss = float(m_best.group(2))
+        return (1, loss, -step, low)
+    m_step = _STEP_CP_RE.match(checkpoint_name)
+    if m_step:
+        step = int(m_step.group(1))
+        return (2, 0.0, -step, low)
+    return (3, 0.0, 0, low)
+
+
+def _parse_run_parts(run_rel: Path, model_family: str, known_chars: dict) -> tuple[str, str, str, str]:
+    """Return (raw_family, model_version, run_label, work_slug) for a run directory relative to root."""
+    parts = run_rel.parts
+    bucket_version = ''
+    rest = list(parts)
+    if rest and _VERSION_BUCKET_RE.match(rest[0]):
+        bucket_version = rest[0].lower()
+        rest = rest[1:]
+    if not rest:
+        rest = [run_rel.name]
+
+    last = rest[-1]
+    suffix_match = _VERSION_SUFFIX_RE.match(last)
+    if suffix_match:
+        stem = suffix_match.group('stem')
+        ver = 'v' + suffix_match.group('ver')
+        work_slug = rest[0] if len(rest) >= 2 and rest[0].casefold() != stem.casefold() else ''
+        return stem, ver, ver, work_slug
+
+    pure_match = _PURE_VERSION_RE.match(last)
+    if pure_match and len(rest) >= 2:
+        ver = 'v' + pure_match.group('ver')
+        family = rest[-2]
+        work_slug = rest[0] if len(rest) >= 3 else ''
+        return family, ver, ver, work_slug
+
+    if len(rest) >= 3:
+        work_slug = rest[0]
+        family = rest[-2]
+        ver = bucket_version or model_family
+        run_label = f'{ver} / {last}' if ver else last
+        return family, ver, run_label, work_slug
+
+    if len(rest) == 2:
+        if rest[0].casefold() in known_chars and last.casefold() not in known_chars:
+            family = rest[0]
+            ver = bucket_version or model_family
+            run_label = f'{ver} / {last}' if ver else last
+            return family, ver, run_label, ''
+        work_slug = rest[0]
+        family = last
+        ver = bucket_version or model_family
+        return family, ver, ver, work_slug
+
+    # len(rest) == 1 (e.g. v5/speaker_a or legacy flat custom_run)
+    family = last
+    ver = bucket_version
+    run_label = bucket_version or model_family
+    return family, ver, run_label, ''
 
 
 def lora_catalog(settings_path: Path) -> list[dict]:
-    data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+    data = json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.is_file() else {}
     settings = load_settings()
-    fallback = settings.lora_dir if settings_path.resolve() == settings.lora_settings else settings_path.parent.parent/'lora_output'
+    fallback = settings.lora_dir if settings_path.resolve() == settings.lora_settings else settings_path.parent.parent / 'lora_output'
     root = Path(os.environ.get('IRODORI_LORA_DIR', fallback)).resolve()
-    result = []
-    registered_folders = set()
-    names = {family:name for _, characters in voice_profile().get('works', []) for family,name in characters}
 
-    def identity(path):
+    profile = voice_profile()
+    works = profile.get('works', [])
+    work_rank_map = {work: idx for idx, (work, _) in enumerate(works)}
+    known_chars: dict[str, tuple[str, str, str, int, int]] = {}
+    for w_idx, (work_name, characters) in enumerate(works):
+        for c_idx, (family_key, display_name) in enumerate(characters):
+            known_chars[family_key.casefold()] = (family_key, display_name, work_name, w_idx, c_idx)
+
+    work_dirs: dict[str, str] = {
+        str(slug).casefold(): str(work_name)
+        for slug, work_name in (profile.get('work_dirs') or {}).items()
+        if str(slug).strip() and str(work_name).strip()
+    }
+
+    def identity(path: Path) -> str:
         # Relative identities survive drive/directory relocation. Explicit IDs keep legacy presets unchanged.
         relative = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
-        return hashlib.sha256(('lora:'+relative.casefold()).encode()).hexdigest()[:20]
+        return hashlib.sha256(('lora:' + relative.casefold()).encode()).hexdigest()[:20]
 
-    for item in data.get("loras", []):
+    registered_by_path: dict[Path, dict] = {}
+    fallback_names: dict[str, str] = {}
+
+    for reg_index, item in enumerate(data.get('loras', [])):
         source = Path(item['path']).expanduser()
-        resolved = (source if source.is_absolute() else root/source).resolve()
+        resolved = (source if source.is_absolute() else root / source).resolve()
         if not resolved.is_relative_to(root):
             continue
-        if root.is_dir():
-            if not resolved.is_relative_to(root):
+        if resolved in registered_by_path:
+            continue
+        path_str = str(resolved)
+        rel = resolved.relative_to(root)
+        run_rel, _ = _split_run_and_checkpoint(rel)
+        raw_family, _, _, _ = _parse_run_parts(run_rel, 'v4', known_chars)
+        cleaned_name = re.sub(r'(?:_\d+|（\d+）)$', '', item['name'])
+        fallback_names.setdefault(raw_family.casefold(), cleaned_name)
+        registered_by_path[resolved] = {
+            'id': item.get('id') or identity(resolved),
+            'aliases': list(dict.fromkeys([hashlib.sha256(path_str.encode()).hexdigest()[:20], *item.get('aliases', [])])),
+            'name': item['name'],
+            'path': path_str,
+            'available': resolved.exists(),
+            '_reg_index': reg_index,
+        }
+
+    records: dict[Path, dict] = dict(registered_by_path)
+    for resolved in _discover_adapter_dirs(root):
+        if resolved in records:
+            records[resolved]['available'] = True
+            continue
+        rel = resolved.relative_to(root)
+        family_ver = _detect_lora_family(resolved, '', rel.parts)
+        if family_ver not in {'v4', 'v5'}:
+            continue
+        path_str = str(resolved)
+        records[resolved] = {
+            'id': identity(resolved),
+            'aliases': [hashlib.sha256(path_str.encode()).hexdigest()[:20]],
+            'name': None,
+            'path': path_str,
+            'available': True,
+            '_reg_index': None,
+        }
+
+    # First pass: parse paths and infer work_dir slug mappings from known characters.
+    parsed_entries: list[tuple[Path, dict, Path, str, str, str, str, str, str, str]] = []
+    for resolved, rec in records.items():
+        rel = resolved.relative_to(root) if resolved.is_relative_to(root) else Path(resolved.name)
+        run_rel, checkpoint_name = _split_run_and_checkpoint(rel)
+        prelim_family = _detect_lora_family(resolved, '', rel.parts)
+        if prelim_family not in {'v4', 'v5'}:
+            if rec['_reg_index'] is None:
                 continue
-            folder = resolved.relative_to(root).parts[0]
-            registered_folders.add(folder)
-            names.setdefault(folder.split('_v')[0], re.sub(r'(?:_\d+|（\d+）)$', '', item['name']))
-        path = str(resolved)
-        result.append({"id": item.get('id') or identity(resolved),
-                       "aliases": [hashlib.sha256(path.encode()).hexdigest()[:20], *item.get('aliases', [])],
-                       "name": item["name"], "path": path, "available": Path(path).exists()})
-    # Keep all existing IDs/checkpoints and expose other v4 training runs as choices.
-    if root.is_dir():
-        folders = {}
-        for folder in root.iterdir():
-            if not folder.is_dir():
-                continue
-            family = folder.name.split('_v')[0]
-            version = re.search(r'_v(\d+(?:_\d+)*)', folder.name)
-            numbers = tuple(map(int, version[1].split('_'))) if version else (4,)
-            if folder.name in registered_folders or numbers[0] < 4:
-                continue
-            folders.setdefault(family, []).append((numbers, folder))
-        for family, choices in sorted(folders.items()):
-            for _, folder in sorted(choices, reverse=True):
-                candidates = [folder / 'checkpoint_final', folder]
-                others = list(folder.glob('checkpoint_best_val_loss_*'))
-                others.sort(key=lambda p: float(p.name.rsplit('_', 1)[-1]) if re.search(r'_\d+\.\d+$', p.name) else float('inf'))
-                candidates += others + sorted(folder.glob('checkpoint_*'), reverse=True)
-                checkpoint = next((p for p in candidates if (p / 'adapter_config.json').is_file()
-                                   and (p / 'adapter_model.safetensors').is_file()), None)
-                if checkpoint:
-                    resolved = checkpoint.resolve()
-                    if not resolved.is_relative_to(root):
-                        continue
-                    path = str(resolved)
-                    result.append({'id': identity(resolved), 'aliases': [hashlib.sha256(path.encode()).hexdigest()[:20]],
-                                   'name': names.get(family, folder.name),
-                                   'path': path, 'available': True})
-    for item in result:
-        path = Path(item['path'])
-        relative = path.relative_to(root) if path.is_relative_to(root) else Path(path.name)
-        folder = relative.parts[0]
-        match = re.search(r'_v(\d+(?:_\d+)*)', folder)
-        item.update(family=folder.split('_v')[0], model_version='v'+match[1] if match else '',
-                    checkpoint=path.name, relative_path=str(relative))
-    families = list(dict.fromkeys(item['family'] for item in result))
-    result.sort(key=lambda item: families.index(item['family']))
+            prelim_family = 'v4'
+        raw_family, model_version, run_label, work_slug = _parse_run_parts(run_rel, prelim_family, known_chars)
+        model_family = _detect_lora_family(resolved, model_version, rel.parts)
+        if model_family not in {'v4', 'v5'}:
+            model_family = prelim_family
+        if work_slug and raw_family.casefold() in known_chars:
+            work_dirs.setdefault(work_slug.casefold(), known_chars[raw_family.casefold()][2])
+        parsed_entries.append((resolved, rec, rel, run_rel.as_posix(), checkpoint_name, raw_family, model_version, run_label, work_slug, model_family))
+
+    # Group by run_id to pick each run's default checkpoint and sort checkpoints cleanly.
+    runs: dict[str, list[dict]] = {}
+    for resolved, rec, rel, run_id, checkpoint_name, raw_family, model_version, run_label, work_slug, model_family in parsed_entries:
+        known = known_chars.get(raw_family.casefold())
+        if known:
+            family_key, char_name, work_name, _, _ = known
+        else:
+            family_key = raw_family
+            char_name = fallback_names.get(raw_family.casefold(), raw_family)
+            work_name = work_dirs.get(work_slug.casefold(), work_slug) if work_slug else '其他'
+
+        item = {
+            'id': rec['id'],
+            'aliases': rec['aliases'],
+            'name': rec['name'] if rec['name'] is not None else char_name,
+            'path': rec['path'],
+            'available': rec['available'],
+            'family': family_key,
+            'work': work_name,
+            'run_id': run_id,
+            'run_label': run_label,
+            'model_version': model_version,
+            'model_family': model_family,
+            'checkpoint': checkpoint_name,
+            'is_default': False,
+            'relative_path': rel.as_posix(),
+            '_reg_index': rec['_reg_index'],
+        }
+        runs.setdefault(run_id, []).append(item)
+
+    run_groups: list[tuple[tuple, list[dict]]] = []
+    for run_id, cp_items in runs.items():
+        # Sort checkpoints: registered entries first (in catalog order), then final, best_val_loss asc, step desc.
+        cp_items.sort(key=lambda it: (
+            0 if it['_reg_index'] is not None else 1,
+            it['_reg_index'] if it['_reg_index'] is not None else 0,
+            _checkpoint_sort_key(it['checkpoint']),
+        ))
+        default_item = next((it for it in cp_items if it['available']), cp_items[0])
+        default_item['is_default'] = True
+
+        rep = default_item
+        known = known_chars.get(rep['family'].casefold())
+        if known:
+            w_rank, c_rank = known[3], known[4]
+            unknown_work_name = ''
+        else:
+            w_rank = work_rank_map.get(rep['work'], len(works) if rep['work'] != '其他' else len(works) + 1)
+            c_rank = 10_000
+            unknown_work_name = '' if rep['work'] in work_rank_map else rep['work'].casefold()
+
+        reg_indices = [it['_reg_index'] for it in cp_items if it['_reg_index'] is not None]
+        has_reg = 0 if reg_indices else 1
+        min_reg = min(reg_indices) if reg_indices else 0
+        ver_desc = _version_desc_key(rep['model_version'], rep['model_family'])
+        family_rank = 0 if rep['model_family'] == 'v4' else 1
+        run_sort_key = (
+            w_rank,
+            unknown_work_name,
+            c_rank,
+            rep['family'].casefold(),
+            family_rank,
+            has_reg,
+            ver_desc,
+            min_reg,
+            run_id.casefold(),
+        )
+        run_groups.append((run_sort_key, cp_items))
+
+    run_groups.sort(key=lambda entry: entry[0])
+    result: list[dict] = []
+    for _, cp_items in run_groups:
+        for it in cp_items:
+            it.pop('_reg_index', None)
+            result.append(it)
     return result
 
 

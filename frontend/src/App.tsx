@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { loraLabel } from './lora-label'
+import { LoraPicker } from './LoraPicker'
 import type { FormEvent } from 'react'
 import {
   MAX_ASSET_BYTES,
@@ -905,26 +905,16 @@ function App() {
                   <label htmlFor="job-lora">模型 / LoRA</label>
                   <span>可选</span>
                 </div>
-                <select
+                <LoraPicker
                   id="job-lora"
-                  value={selectedLoraId}
-                  onChange={(event) => {
-                    setSelectedLoraId(event.target.value)
+                  value={selectedLoraId || null}
+                  loras={loras}
+                  emptyOptionLabel="基础模型"
+                  onChange={(nextId) => {
+                    setSelectedLoraId(nextId ?? '')
                     clearFeedback()
                   }}
-                >
-                  <option value="">基础模型</option>
-                  {loras.map((lora) => (
-                    <option
-                      key={lora.id}
-                      value={lora.id}
-                      disabled={!lora.available}
-                    >
-                      {loraLabel(lora)}
-                      {lora.available ? '' : '（不可用）'}
-                    </option>
-                  ))}
-                </select>
+                />
                 {lorasLoading ? (
                   <p className="field-note">正在读取模型列表……</p>
                 ) : lorasError ? (
