@@ -7,7 +7,7 @@ import os
 import io
 import httpx
 from pathlib import Path
-from .settings import load_settings
+from .settings import infer_model_variant, load_settings, normalize_variant, variant_label, variants_compatible
 
 
 class FakeInferenceAdapter:
@@ -67,11 +67,23 @@ class IrodoriInferenceAdapter:
     def synthesize(self, output: Path, config: dict) -> dict:
         capabilities = self.capabilities()
         model_family = capabilities.get("model_family") or "v4"
+        live_checkpoint = (capabilities.get("runtime") or {}).get("checkpoint")
+        model_variant = normalize_variant(capabilities.get("model_variant"))
+        if not model_variant and isinstance(live_checkpoint, str) and live_checkpoint.strip():
+            model_variant = infer_model_variant(model_family, Path(live_checkpoint))
+        if not model_variant:
+            cfg_variant = normalize_variant(config.get("base_model_variant"))
+            if cfg_variant and (cfg_variant.startswith(model_family) or cfg_variant == model_family):
+                model_variant = cfg_variant
+        if not model_variant:
+            model_variant = model_family
         lora_path = config.get("lora_path")
         lora_family = config.get("lora_family")
-        if lora_path and lora_family and lora_family != model_family:
+        lora_variant = config.get("lora_variant")
+        if lora_path and not variants_compatible(lora_variant, model_variant, lora_family, model_family):
             raise ValueError(
-                f"所选 LoRA 属于 {lora_family} 版本，与当前激活的 {model_family} 底模不兼容；"
+                f"所选 LoRA 属于 {variant_label(lora_variant, lora_family)}，与当前激活的 "
+                f"{variant_label(model_variant, model_family)} 底模不兼容；"
                 "请切换匹配的底模，或将 LoRA 设为“基础模型（不加载 LoRA）”。"
             )
         # Optional unset UI fields must not mask options frozen from compatible API calls.
@@ -136,6 +148,12 @@ class IrodoriInferenceAdapter:
         # Frontend must not lose random 63-bit seeds to JavaScript number precision.
         metadata["used_seed"] = str(metadata["used_seed"])
         effective["seed"] = str(effective["seed"])
+        effective.setdefault("model_family", model_family)
+        effective.setdefault("model_variant", model_variant)
+        if capabilities.get("model_id") or config.get("base_model_id"):
+            effective.setdefault("model_id", capabilities.get("model_id") or config.get("base_model_id"))
+        if capabilities.get("model_name") or config.get("base_model_name"):
+            effective.setdefault("model_name", capabilities.get("model_name") or config.get("base_model_name"))
         temporary = output.with_suffix(".tmp")
         temporary.write_bytes(audio)
         temporary.replace(output)

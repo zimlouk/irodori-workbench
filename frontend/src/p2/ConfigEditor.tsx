@@ -207,6 +207,7 @@ interface ConfigEditorProps {
   showLora?: boolean
   captionLabel?: string
   activeFamily?: BaseModelFamily
+  activeVariant?: string
 }
 
 export function ConfigEditor({
@@ -221,6 +222,7 @@ export function ConfigEditor({
   showLora = true,
   captionLabel = 'Caption',
   activeFamily = 'v4',
+  activeVariant,
 }: ConfigEditorProps) {
   function patch(next: Partial<P2Config>) {
     onChange({ ...value, ...next })
@@ -256,6 +258,7 @@ export function ConfigEditor({
             value={value.lora_id}
             loras={loras}
             activeFamily={activeFamily}
+            activeVariant={activeVariant}
             disabled={disabled}
             onChange={(nextLoraId) => patch({ lora_id: nextLoraId })}
           />
@@ -379,7 +382,7 @@ export function ConfigEditor({
       ) : null}
 
       <ParameterFields value={value.parameters} onChange={(parameters) => patchParameters(parameters)}
-        idPrefix={idPrefix} disabled={disabled} activeFamily={activeFamily} />
+        idPrefix={idPrefix} disabled={disabled} activeFamily={activeFamily} activeVariant={activeVariant} />
 
       <fieldset className="p2-fieldset" disabled={disabled}>
         <legend>参考素材（有序）</legend>
@@ -417,6 +420,7 @@ interface OverridesEditorProps {
   idPrefix: string
   disabled?: boolean
   activeFamily?: BaseModelFamily
+  activeVariant?: string
 }
 
 export function OverridesEditor({
@@ -428,6 +432,7 @@ export function OverridesEditor({
   idPrefix,
   disabled = false,
   activeFamily = 'v4',
+  activeVariant,
 }: OverridesEditorProps) {
   const parameters = overrides.parameters ?? {}
 
@@ -520,6 +525,7 @@ export function OverridesEditor({
             value={overrides.lora_id ?? null}
             loras={loras}
             activeFamily={activeFamily}
+            activeVariant={activeVariant}
             disabled={disabled}
             emptyOptionLabel="基础模型（null）"
             runAriaLabel="覆盖的 LoRA 或基础模型"

@@ -29,7 +29,9 @@ const { voiceOverrides, matchingVoice, voiceSignature } = load('voice-selection'
 const {
   checkpointShortLabel,
   checkpointOptionLabel,
+  formatVariantLabel,
   groupLoraRuns,
+  isLoraCompatible,
   loraLabel,
   runOptionLabel,
 } = load('../lora-label')
@@ -348,4 +350,79 @@ test('lora grouping builds work/run hierarchy, splits v4/v5 families, and format
   assert.equal(v5View.selectedRun?.checkpoints.length, 2)
   assert.equal(runOptionLabel(v5View.selectedRun), 'Example speaker A · v5')
   assert.equal(runOptionLabel(v5View.incompatibleRuns[0], true), 'Example speaker A · v4（v4）')
+})
+
+test('lora grouping separates v4-small and v4-large variants strictly', () => {
+  const loras = [
+    {
+      id: 'a4s',
+      name: '角色A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v4/alpha/speaker_a',
+      run_label: 'v4',
+      model_version: 'v4',
+      model_family: 'v4',
+      model_variant: 'v4-small',
+      checkpoint: 'checkpoint_final',
+      is_default: true,
+    },
+    {
+      id: 'a4l',
+      name: '角色A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v4-large/alpha/speaker_a',
+      run_label: 'v4-Large',
+      model_version: 'v4-large',
+      model_family: 'v4',
+      model_variant: 'v4-large',
+      checkpoint: 'checkpoint_final',
+      is_default: true,
+    },
+    {
+      id: 'a5s',
+      name: '角色A',
+      available: true,
+      family: 'speaker_a',
+      work: 'Work Alpha',
+      run_id: 'v5/alpha/speaker_a',
+      run_label: 'v5',
+      model_version: 'v5',
+      model_family: 'v5',
+      model_variant: 'v5-small',
+      checkpoint: 'checkpoint_final',
+      is_default: true,
+    },
+  ]
+
+  assert.equal(formatVariantLabel('v4-large'), 'v4-Large')
+  assert.equal(formatVariantLabel('v4-small'), 'v4-Small')
+  assert.equal(isLoraCompatible('v4', 'v4-small', 'v4', 'v4-large'), false)
+  assert.equal(isLoraCompatible('v4', 'v4-large', 'v4', 'v4-small'), false)
+  assert.equal(isLoraCompatible('v4', 'v4-large', 'v4', 'v4-large'), true)
+  assert.equal(isLoraCompatible('v4', 'v4', 'v4', 'v4-small'), true)
+  assert.equal(isLoraCompatible('v4', 'v4', 'v4', 'v4-large'), false)
+
+  const largeView = groupLoraRuns(loras, 'a4s', 'v4', 'v4-large')
+  assert.deepEqual(
+    largeView.compatibleWorks.map((w) => w.runs.map((r) => r.runId)),
+    [['v4-large/alpha/speaker_a']],
+  )
+  assert.deepEqual(
+    largeView.incompatibleRuns.map((r) => runOptionLabel(r, true)),
+    ['角色A · v4（v4-Small）', '角色A · v5（v5-Small）'],
+  )
+
+  const smallView = groupLoraRuns(loras, 'a4s', 'v4', 'v4-small')
+  assert.deepEqual(
+    smallView.compatibleWorks.map((w) => w.runs.map((r) => r.runId)),
+    [['v4/alpha/speaker_a']],
+  )
+  assert.deepEqual(
+    smallView.incompatibleRuns.map((r) => runOptionLabel(r, true)),
+    ['角色A · v4-Large（v4-Large）', '角色A · v5（v5-Small）'],
+  )
 })

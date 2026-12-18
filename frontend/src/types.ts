@@ -45,6 +45,7 @@ export interface BaseModelItem {
   id: string
   name: string
   family: BaseModelFamily
+  variant: string
   available: boolean
   error: string | null
 }
@@ -54,6 +55,8 @@ export interface BaseModelsState {
   active_id: string | null
   active_name: string | null
   active_family: BaseModelFamily
+  active_variant: string
+  active_checkpoint: string | null
   can_switch: boolean
   cannot_switch_reason: string | null
   switching: boolean
@@ -66,6 +69,9 @@ export interface BaseModelsState {
 export interface InferenceCapabilities {
   protocol_version: 1
   model_family?: BaseModelFamily
+  model_variant?: string
+  model_id?: string
+  model_name?: string
   multi_reference: true
   managed_synthesis: true
   model: string
@@ -82,6 +88,7 @@ export interface InferenceCapabilities {
     loaded: boolean
     loading: boolean
     busy: boolean
+    checkpoint?: string | null
   }
 }
 
@@ -109,6 +116,7 @@ export interface Lora {
   run_label?: string
   model_version?: string
   model_family?: BaseModelFamily
+  model_variant?: string
   checkpoint?: string
   is_default?: boolean
   relative_path?: string

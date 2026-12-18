@@ -12,6 +12,7 @@ import { matchingVoice } from './voice-selection'
 import { PresetOptions } from './PresetOptions'
 import { PresetOrderPanel } from './PresetOrderPanel'
 import { LoraPicker } from '../LoraPicker'
+import { formatVariantLabel, isLoraCompatible } from '../lora-label'
 import './voice-settings.css'
 
 interface SettingsPanelProps {
@@ -20,6 +21,8 @@ interface SettingsPanelProps {
   assets: Asset[]
   loras: Lora[]
   activeFamily?: BaseModelFamily
+  activeVariant?: string
+  activeBaseName?: string
   presets: P2Preset[]
   presetsLoading: boolean
   presetsError: string | null
@@ -50,6 +53,8 @@ export function SettingsPanel({
   assets,
   loras,
   activeFamily = 'v4',
+  activeVariant,
+  activeBaseName,
   presets,
   presetsLoading,
   presetsError,
@@ -76,8 +81,24 @@ export function SettingsPanel({
       : String(config.reference_asset_ids.length) + ' 个参考'
   const selectedVoice = matchingVoice(config, presets)
   const selectedLora = loras.find(item=>item.id===config.lora_id)
-  const compatibleLoras = loras.filter(item=>(item.model_family??'v4')===activeFamily)
-  const loraIncompatible = Boolean(selectedLora && (selectedLora.model_family??'v4')!==activeFamily)
+  const resolvedVariant = activeVariant ?? activeFamily
+  const activeVariantLabel = formatVariantLabel(resolvedVariant, activeFamily)
+  const baseLabel = activeBaseName || activeVariantLabel
+  const compatibleLoras = loras.filter((item) =>
+    isLoraCompatible(item.model_family ?? 'v4', item.model_variant, activeFamily, resolvedVariant),
+  )
+  const loraIncompatible = Boolean(
+    selectedLora &&
+      !isLoraCompatible(
+        selectedLora.model_family ?? 'v4',
+        selectedLora.model_variant,
+        activeFamily,
+        resolvedVariant,
+      ),
+  )
+  const selectedLoraVariantLabel = selectedLora
+    ? formatVariantLabel(selectedLora.model_variant, selectedLora.model_family ?? 'v4')
+    : ''
   const v5VoiceRefConflict =
     activeFamily === 'v5' &&
     config.reference_asset_ids.length > 0 &&
@@ -120,7 +141,7 @@ export function SettingsPanel({
         </label>
         <div className="batch-field voice-settings-model">
           <div className="voice-settings-model-head">
-            <label htmlFor="batch-current-lora">当前 LoRA / 训练版本（{activeFamily.toUpperCase()}）</label>
+            <label htmlFor="batch-current-lora">当前 LoRA / 训练版本（{activeVariantLabel}）</label>
             {onRefreshLoras ? (
               <button
                 className="quiet-button voice-settings-refresh"
@@ -138,16 +159,24 @@ export function SettingsPanel({
             value={config.lora_id}
             loras={loras}
             activeFamily={activeFamily}
+            activeVariant={resolvedVariant}
             disabled={busy}
             unknownOptionLabel={() => '未找到当前 LoRA'}
             onChange={(loraId) => onConfigChange({ ...config, lora_id: loraId })}
           />
           <small title={selectedLora?.relative_path}>
-            {selectedLora?.relative_path??(config.lora_id?'当前模型不在可用目录中':compatibleLoras.length===0&&activeFamily==='v5'?'当前无 v5 LoRA，直接使用 5-Small 基础模型':'使用基础模型')}
+            {selectedLora?.relative_path ??
+              (config.lora_id
+                ? '当前模型不在可用目录中'
+                : compatibleLoras.length === 0
+                  ? '当前无 ' + activeVariantLabel + ' LoRA，直接使用 ' + baseLabel + ' 基础模型'
+                  : '使用 ' + baseLabel + ' 基础模型')}
           </small>
           {loraIncompatible ? (
             <div className="batch-inline-conflict" role="alert">
-              <span>所选 LoRA 为 {selectedLora?.model_family ?? 'v4'} 版本，与当前 {activeFamily} 底模不兼容。</span>
+              <span>
+                所选 LoRA 属于 {selectedLoraVariantLabel}，与当前 {baseLabel}（{activeVariantLabel}）底模不兼容。
+              </span>
               <button
                 className="quiet-button"
                 type="button"
@@ -231,6 +260,7 @@ export function SettingsPanel({
           assets={assets}
           loras={loras}
           activeFamily={activeFamily}
+          activeVariant={resolvedVariant}
           idPrefix="batch-global"
           disabled={false}
           showCaption={false}
@@ -248,6 +278,7 @@ export function SettingsPanel({
             assets={assets}
             loras={loras}
             activeFamily={activeFamily}
+            activeVariant={resolvedVariant}
             loading={presetsLoading}
             error={presetsError}
             busy={busy}

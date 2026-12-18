@@ -1,4 +1,5 @@
 import type { BaseModelFamily } from '../types'
+import { formatVariantLabel } from '../lora-label'
 import type { AdvancedParameters, ParameterSpec } from '../voice-parameters'
 import { ADVANCED_PARAMETERS, parameterLabel } from '../voice-parameters'
 
@@ -24,12 +25,13 @@ function ParameterInput({ spec, value, id, disabled, activeFamily, onChange }: {
     onChange={(event) => onChange(event.target.value === '' ? null : Number(event.target.value))} />
 }
 
-export function ParameterFields({ value, onChange, idPrefix, disabled = false, activeFamily = 'v4' }: {
+export function ParameterFields({ value, onChange, idPrefix, disabled = false, activeFamily = 'v4', activeVariant }: {
   value: AdvancedParameters
   onChange: (value: AdvancedParameters) => void
   idPrefix: string
   disabled?: boolean
   activeFamily?: BaseModelFamily
+  activeVariant?: string
 }) {
   const visible = ADVANCED_PARAMETERS.filter((spec) => !spec.family || spec.family === activeFamily)
   const common = activeFamily === 'v5'
@@ -47,7 +49,7 @@ export function ParameterFields({ value, onChange, idPrefix, disabled = false, a
     })}</div>
   }
   return <fieldset className="p2-fieldset" disabled={disabled}>
-    <legend>Irodori 推理参数（{activeFamily}）</legend>
+    <legend>Irodori 推理参数（{formatVariantLabel(activeVariant, activeFamily)}）</legend>
     <p className="p2-hint">留空使用当前推理服务／模型默认值；设置会随音色预设保存，也可在单句设置中覆盖。</p>
     {fields(visible.filter((spec) => common.has(spec.key)))}
     <details className="p2-semantics">

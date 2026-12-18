@@ -104,9 +104,10 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
                     except TimeoutError:
                         pass
                     continue
+                live_state = None
                 if mode == "irodori":
-                    state = await asyncio.to_thread(adapter.status)
-                    if not state["available"] or state["capabilities"]["runtime"]["busy"] or state["capabilities"]["runtime"]["loading"]:
+                    live_state = await asyncio.to_thread(adapter.status)
+                    if not live_state["available"] or live_state["capabilities"]["runtime"]["busy"] or live_state["capabilities"]["runtime"]["loading"]:
                         try:
                             await asyncio.wait_for(stop.wait(), timeout=2)
                         except TimeoutError:
@@ -122,7 +123,14 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
                         continue  # Cancellation may have won while capability query ran.
                     job_id = job.id
                     job.status = "running"
-                    config = job.request_config
+                    config = dict(job.request_config or {})
+                bm_snap = supervisor.snapshot(live_state)
+                if bm_snap.get("active_variant"):
+                    config.setdefault("base_model_variant", bm_snap["active_variant"])
+                if bm_snap.get("active_id"):
+                    config.setdefault("base_model_id", bm_snap["active_id"])
+                if bm_snap.get("active_name"):
+                    config.setdefault("base_model_name", bm_snap["active_name"])
                 try:
                     filename = f"{job_id}.wav"
                     metadata = await asyncio.to_thread(adapter.synthesize, output_dir / filename, config)

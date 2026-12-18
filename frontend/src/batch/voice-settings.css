@@ -261,10 +261,22 @@
   color: #d6e4c8;
 }
 
+.batch-workbench .batch-family-pill.v4-large {
+  border: 1px solid rgba(138, 196, 224, 0.55);
+  background: rgba(138, 196, 224, 0.18);
+  color: #cde9f7;
+}
+
 .batch-workbench .batch-family-pill.v5 {
   border: 1px solid rgba(231, 176, 140, 0.55);
   background: rgba(231, 176, 140, 0.18);
   color: #f7c7a6;
+}
+
+.batch-workbench .batch-family-pill.v5-large {
+  border: 1px solid rgba(242, 152, 142, 0.6);
+  background: rgba(242, 152, 142, 0.2);
+  color: #ffd3cd;
 }
 
 .batch-workbench .batch-base-model-status {

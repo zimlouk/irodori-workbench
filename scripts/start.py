@@ -93,7 +93,9 @@ def start_server(env, logs, stack):
         say(f'请求工作台启动推理服务失败：{exc}')
         return None
     active_name = start_info.get('active_name') or start_info.get('active_id') or '默认底模'
-    say(f'当前激活底模：{active_name}（可在工作台页内热切换）。')
+    active_variant = start_info.get('active_variant')
+    variant_note = f' [{active_variant}]' if active_variant else ''
+    say(f'当前激活底模：{active_name}{variant_note}（可在工作台页内热切换）。')
     started = time.monotonic()
     next_notice = started
     while time.monotonic() - started < 120:

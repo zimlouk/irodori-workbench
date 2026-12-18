@@ -32,6 +32,7 @@ interface PresetPanelProps {
   assets: Asset[]
   loras: Lora[]
   activeFamily?: BaseModelFamily
+  activeVariant?: string
   loading: boolean
   error: string | null
   busy: boolean
@@ -46,6 +47,7 @@ export function PresetPanel({
   assets,
   loras,
   activeFamily = 'v4',
+  activeVariant,
   loading,
   error,
   busy,
@@ -377,6 +379,7 @@ export function PresetPanel({
           idPrefix="p2-preset-config"
           captionLabel="预设 Caption（保存到模板）"
           activeFamily={activeFamily}
+          activeVariant={activeVariant}
           disabled={locked}
         />
 

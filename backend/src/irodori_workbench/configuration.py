@@ -118,4 +118,5 @@ def freeze_config(session, asset_dir, lora_settings, config: dict, text: str) ->
         hashes.append(asset.sha256)
     return {**config_dict(body), "lora_path": lora["path"] if lora else None,
             "lora_family": lora.get("model_family") if lora else None,
+            "lora_variant": lora.get("model_variant") if lora else None,
             "reference_paths": paths, "reference_sha256": hashes}

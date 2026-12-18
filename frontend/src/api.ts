@@ -208,6 +208,9 @@ function parseCapabilities(value: unknown): InferenceCapabilities | undefined {
   return {
     protocol_version: 1,
     model_family: family,
+    model_variant: typeof value.model_variant === 'string' && value.model_variant.trim() ? value.model_variant.trim() : undefined,
+    model_id: typeof value.model_id === 'string' && value.model_id.trim() ? value.model_id.trim() : undefined,
+    model_name: typeof value.model_name === 'string' && value.model_name.trim() ? value.model_name.trim() : undefined,
     multi_reference: true,
     managed_synthesis: true,
     model: value.model,
@@ -219,6 +222,7 @@ function parseCapabilities(value: unknown): InferenceCapabilities | undefined {
       loaded: runtime.loaded,
       loading: runtime.loading,
       busy: runtime.busy,
+      checkpoint: typeof runtime.checkpoint === 'string' ? runtime.checkpoint : null,
     },
   }
 }
@@ -242,17 +246,24 @@ function parseBaseModels(value: unknown): BaseModelsState | undefined {
       id: raw.id,
       name: raw.name,
       family: raw.family,
+      variant: typeof raw.variant === 'string' && raw.variant.trim() ? raw.variant.trim() : raw.family,
       available: raw.available,
       error: typeof raw.error === 'string' ? raw.error : null,
     })
   }
   const activeFamily: BaseModelFamily =
     value.active_family === 'v5' ? 'v5' : 'v4'
+  const activeVariant =
+    typeof value.active_variant === 'string' && value.active_variant.trim()
+      ? value.active_variant.trim()
+      : activeFamily
   return {
     items,
     active_id: typeof value.active_id === 'string' ? value.active_id : null,
     active_name: typeof value.active_name === 'string' ? value.active_name : null,
     active_family: activeFamily,
+    active_variant: activeVariant,
+    active_checkpoint: typeof value.active_checkpoint === 'string' ? value.active_checkpoint : null,
     can_switch: value.can_switch === true,
     cannot_switch_reason:
       typeof value.cannot_switch_reason === 'string' ? value.cannot_switch_reason : null,
@@ -320,9 +331,14 @@ function parseLora(value: unknown): Lora | null {
   }
   const modelFamily: BaseModelFamily | undefined =
     value.model_family === 'v4' || value.model_family === 'v5' ? value.model_family : undefined
+  const modelVariant =
+    typeof value.model_variant === 'string' && value.model_variant.trim()
+      ? value.model_variant.trim()
+      : undefined
   return { id: value.id, name: value.name, available: value.available,
     model_version: typeof value.model_version === 'string' ? value.model_version : undefined,
     model_family: modelFamily,
+    model_variant: modelVariant,
     checkpoint: typeof value.checkpoint === 'string' ? value.checkpoint : undefined,
     relative_path: typeof value.relative_path === 'string' ? value.relative_path : undefined,
     family: typeof value.family === 'string' ? value.family : undefined,

@@ -3,10 +3,96 @@ from dataclasses import dataclass, field
 import os
 import json
 from pathlib import Path
+import re
 import tomllib
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
+
+_QUALIFIED_SIZE_RE = re.compile(r'v[45](?:[._]\d+)?[-_ ]*(small|large)(?=$|[^a-z0-9])', re.IGNORECASE)
+_BARE_SIZE_RE = re.compile(r'(?:^|[^a-z0-9])(small|large)(?=$|[^a-z0-9])', re.IGNORECASE)
+
+
+def normalize_variant(value: str | None) -> str | None:
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip().lower().replace('_', '-')
+    return text or None
+
+
+def _find_qualified_size(raw: str, *, is_path: bool) -> str | None:
+    parts = list(reversed(Path(raw).parts)) if is_path else [raw]
+    for part in parts:
+        matches = list(_QUALIFIED_SIZE_RE.finditer(part))
+        if matches:
+            return matches[-1].group(1).lower()
+    return None
+
+
+def infer_model_variant(family: str, *hints: str | Path | None) -> str:
+    fam = (family or 'v4').strip().lower()
+    if fam not in {'v4', 'v5'}:
+        return fam
+    texts: list[tuple[str, bool]] = []
+    for hint in hints:
+        if hint is None:
+            continue
+        is_path = isinstance(hint, Path)
+        raw = str(hint).strip()
+        if raw:
+            texts.append((raw, is_path))
+    for raw, is_path in texts:
+        size = _find_qualified_size(raw, is_path=is_path)
+        if size:
+            return f'{fam}-{size}'
+    for raw, is_path in texts:
+        target = Path(raw).parent.name + ' ' + Path(raw).stem if is_path else raw
+        matches = list(_BARE_SIZE_RE.finditer(target))
+        if matches:
+            return f'{fam}-{matches[-1].group(1).lower()}'
+    return fam
+
+
+def variant_label(variant: str | None, family: str | None = None) -> str:
+    norm = normalize_variant(variant) or normalize_variant(family) or 'v4'
+    mapping = {
+        'v4-small': 'v4-Small',
+        'v4-large': 'v4-Large',
+        'v5-small': 'v5-Small',
+        'v5-large': 'v5-Large',
+        'v4': 'v4',
+        'v5': 'v5',
+    }
+    return mapping.get(norm, norm)
+
+
+def variants_compatible(
+    lora_variant: str | None,
+    base_variant: str | None,
+    lora_family: str | None = None,
+    base_family: str | None = None,
+) -> bool:
+    lf = (lora_family or '').strip().lower() or None
+    bf = (base_family or '').strip().lower() or None
+    lv = normalize_variant(lora_variant)
+    bv = normalize_variant(base_variant)
+    if not lf and lv:
+        lf = 'v5' if lv.startswith('v5') else ('v4' if lv.startswith('v4') else None)
+    if not bf and bv:
+        bf = 'v5' if bv.startswith('v5') else ('v4' if bv.startswith('v4') else None)
+    if lf and bf and lf != bf:
+        return False
+    lv = lv or lf
+    bv = bv or bf
+    if not lv or not bv:
+        return True
+    if lv == bv:
+        return True
+    if bv in {'v4', 'v5'}:
+        return True
+    if lv in {'v4', 'v5'} and bv == f'{lv}-small':
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -22,6 +108,15 @@ class BaseModelSpec:
     codec: Path | None
     dependency_site_packages: Path | None
     env_file: Path | None
+    variant: str = ''
+
+    def __post_init__(self) -> None:
+        if not self.variant:
+            object.__setattr__(
+                self,
+                'variant',
+                infer_model_variant(self.family, self.checkpoint, self.id, self.name),
+            )
 
 
 @dataclass(frozen=True)
@@ -56,12 +151,14 @@ class Settings:
             return self.models
         if self.server_dir or self.checkpoint or self.runtime_dir or self.env_file:
             family = 'v5' if (self.runtime_dir and 'v5' in self.runtime_dir.name.lower()) else 'v4'
+            variant = infer_model_variant(family, self.checkpoint, self.runtime_dir)
             return (BaseModelSpec(
                 id='default', name='默认底模', family=family,
                 server_dir=self.server_dir, runtime_python=self.runtime_python,
                 runtime_dir=self.runtime_dir, model_home=self.model_home,
                 checkpoint=self.checkpoint, codec=self.codec,
                 dependency_site_packages=self.dependency_site_packages, env_file=self.env_file,
+                variant=variant,
             ),)
         return ()
 
@@ -107,7 +204,7 @@ FIELDS = {
     'presets': {'profile'},
 }
 
-MODEL_FIELDS = {'id', 'name', 'family', 'server_dir', 'python', 'runtime_dir', 'model_home',
+MODEL_FIELDS = {'id', 'name', 'family', 'variant', 'server_dir', 'python', 'runtime_dir', 'model_home',
                 'checkpoint', 'codec', 'dependency_site_packages', 'env_file'}
 
 
@@ -238,16 +335,29 @@ def load_settings(config_file=None, *, root=None, environ=None, overrides=None):
         family = str(entry.get('family') or 'v4').strip().lower()
         if family not in {'v4', 'v5'}:
             raise ValueError(f'inference.models[{index}].family 必须是 v4 或 v5')
+        model_ckpt = model_path(entry, 'checkpoint', checkpoint)
+        raw_variant = entry.get('variant')
+        if raw_variant in (None, ''):
+            variant = infer_model_variant(family, model_ckpt, mid, mname)
+        else:
+            if not isinstance(raw_variant, str) or not raw_variant.strip():
+                raise ValueError(f'inference.models[{index}].variant 必须是非空字符串')
+            variant = normalize_variant(raw_variant) or family
+            if variant.startswith('v4') and family != 'v4':
+                raise ValueError(f'inference.models[{index}].variant 与 family 不一致：{variant} / {family}')
+            if variant.startswith('v5') and family != 'v5':
+                raise ValueError(f'inference.models[{index}].variant 与 family 不一致：{variant} / {family}')
         parsed_models.append(BaseModelSpec(
             id=mid, name=mname.strip(), family=family,
             server_dir=model_path(entry, 'server_dir', server_dir),
             runtime_python=model_path(entry, 'python', runtime),
             runtime_dir=model_path(entry, 'runtime_dir', runtime_dir),
             model_home=model_path(entry, 'model_home', model_home),
-            checkpoint=model_path(entry, 'checkpoint', checkpoint),
+            checkpoint=model_ckpt,
             codec=model_path(entry, 'codec', codec),
             dependency_site_packages=model_path(entry, 'dependency_site_packages', dep_site),
             env_file=model_path(entry, 'env_file', env_file),
+            variant=variant,
         ))
     default_model = value('inference', 'default_model', 'IRODORI_DEFAULT_BASE_MODEL')
     if default_model in ('', None):

@@ -10,6 +10,7 @@ import {
   startBaseModel,
 } from './api'
 import type { Asset, BaseModelFamily, Lora, ServiceStatus } from './types'
+import { formatVariantLabel, isLoraCompatible } from './lora-label'
 import {
   createPreset,
   deletePreset,
@@ -222,6 +223,13 @@ export default function BatchWorkbench() {
   const baseModels = status?.base_models ?? null
   const activeFamily: BaseModelFamily =
     baseModels?.active_family ?? status?.inference.capabilities?.model_family ?? 'v4'
+  const activeVariant: string =
+    baseModels?.active_variant ?? status?.inference.capabilities?.model_variant ?? activeFamily
+  const activeVariantLabel = formatVariantLabel(activeVariant, activeFamily)
+  const activeBaseName =
+    baseModels?.active_name ??
+    status?.inference.capabilities?.model_name ??
+    activeVariantLabel
   const isSwitching = switchingBaseModel || baseModels?.switching === true
 
   const inferenceBlocked = statusLoading
@@ -371,16 +379,29 @@ export default function BatchWorkbench() {
       setStatusVersion((value) => value + 1)
       setLorasVersion((value) => value + 1)
       const selectedLora = loras.find((item) => item.id === state.config.lora_id)
-      const loraMismatch =
+      const loraMismatch = Boolean(
         selectedLora &&
-        target &&
-        (selectedLora.model_family ?? 'v4') !== target.family
+          target &&
+          !isLoraCompatible(
+            selectedLora.model_family ?? 'v4',
+            selectedLora.model_variant,
+            target.family,
+            target.variant,
+          ),
+      )
+      const mismatchNote = loraMismatch && selectedLora && target
+        ? '（当前选中的 LoRA 属于 ' +
+          formatVariantLabel(selectedLora.model_variant, selectedLora.model_family ?? 'v4') +
+          '，与 ' +
+          formatVariantLabel(target.variant, target.family) +
+          ' 不兼容，请切回基础模型或更换 LoRA。）'
+        : ''
       if (next.switching) {
         core.setNotice(
           '已开始切换到底模「' +
             (target?.name ?? modelId) +
             '」，正在重启托管推理服务…' +
-            (loraMismatch ? '（当前选中的 LoRA 版本与新底模不兼容，请切回基础模型或更换 LoRA。）' : ''),
+            mismatchNote,
           loraMismatch ? 'warning' : 'info',
         )
       } else {
@@ -388,7 +409,7 @@ export default function BatchWorkbench() {
           '当前底模已设为「' +
             (target?.name ?? modelId) +
             '」。' +
-            (loraMismatch ? '当前选中的 LoRA 与该底模不兼容，请切回基础模型或更换 LoRA。' : ''),
+            mismatchNote,
           loraMismatch ? 'warning' : 'success',
         )
       }
@@ -501,10 +522,10 @@ export default function BatchWorkbench() {
           ) : null}
           {baseModels && baseModels.items.length > 0 ? (
             <div className="batch-base-model-bar">
-              <label htmlFor="batch-base-model-select">
+              <label htmlFor="batch-base-model-select" title={baseModels.active_checkpoint ?? activeBaseName}>
                 当前底模
-                <span className={'batch-family-pill ' + activeFamily}>
-                  {activeFamily.toUpperCase()}
+                <span className={'batch-family-pill ' + activeFamily + ' ' + activeVariant}>
+                  {activeVariantLabel.toUpperCase()}
                 </span>
               </label>
               <select
@@ -525,7 +546,7 @@ export default function BatchWorkbench() {
                     value={item.id}
                     disabled={!item.available}
                   >
-                    {item.name} [{item.family.toUpperCase()}]
+                    {item.name} [{formatVariantLabel(item.variant, item.family)}]
                     {item.available ? '' : '（配置不可用）'}
                   </option>
                 ))}
@@ -657,6 +678,8 @@ export default function BatchWorkbench() {
           assets={assets}
           loras={loras}
           activeFamily={activeFamily}
+          activeVariant={activeVariant}
+          activeBaseName={activeBaseName}
           presets={presets}
           presetsLoading={presetsLoading}
           presetsError={presetsError}
@@ -740,6 +763,7 @@ export default function BatchWorkbench() {
           assets={assets}
           loras={loras}
           activeFamily={activeFamily}
+          activeVariant={activeVariant}
           busy={core.busy > 0}
           savePaused={core.savePaused}
           onReroll={(segmentId) => void core.rerollSegment(segmentId)}

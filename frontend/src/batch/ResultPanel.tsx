@@ -4,6 +4,7 @@ import type { Asset, BaseModelFamily, Lora } from '../types'
 import type { P2Overrides, P2Preset } from '../p2-api'
 import type { Batch, BatchJob, BatchSegment } from '../batch-api'
 import { ConfigSummary, OverridesEditor } from '../p2/ConfigEditor'
+import { formatVariantLabel } from '../lora-label'
 import {
   currentJob,
   effectiveConfigFor,
@@ -23,6 +24,7 @@ interface ResultPanelProps {
   assets: Asset[]
   loras: Lora[]
   activeFamily?: BaseModelFamily
+  activeVariant?: string
   busy: boolean
   savePaused: boolean
   onReroll: (segmentId: string) => void
@@ -34,6 +36,28 @@ interface ResultPanelProps {
   presets: P2Preset[]
 }
 
+function attemptBaseModelLabel(attempt: BatchJob): string | null {
+  const effective = attempt.result_metadata?.effective_config
+  if (!effective || typeof effective !== 'object') return null
+  const modelVariant = typeof effective.model_variant === 'string' ? effective.model_variant : null
+  const modelFamily =
+    effective.model_family === 'v4' || effective.model_family === 'v5'
+      ? effective.model_family
+      : undefined
+  if (modelVariant) {
+    return formatVariantLabel(modelVariant, modelFamily)
+  }
+  const checkpoint = typeof effective.checkpoint === 'string' ? effective.checkpoint : ''
+  if (checkpoint) {
+    if (/v4(?:\.\d+)?[-_ ]?large/i.test(checkpoint)) return 'v4-Large'
+    if (/v4(?:\.\d+)?[-_ ]?small/i.test(checkpoint)) return 'v4-Small'
+    if (/v5(?:\.\d+)?[-_ ]?large/i.test(checkpoint)) return 'v5-Large'
+    if (/v5(?:\.\d+)?[-_ ]?small/i.test(checkpoint)) return 'v5-Small'
+  }
+  if (modelFamily) return formatVariantLabel(modelFamily, modelFamily)
+  return null
+}
+
 export function ResultPanel({
   batch,
   overrides,
@@ -41,6 +65,7 @@ export function ResultPanel({
   assets,
   loras,
   activeFamily = 'v4',
+  activeVariant,
   busy,
   savePaused,
   onReroll,
@@ -202,6 +227,7 @@ export function ResultPanel({
                         .map((attempt) => {
                           const selected = segment.selected_job_id === attempt.id
                           const selectable = jobCanSelect(segment, attempt)
+                          const attemptModel = attemptBaseModelLabel(attempt)
                           return (
                             <div className="batch-version-row" key={attempt.id}>
                               <span className={'batch-status ' + attempt.status}>
@@ -226,6 +252,7 @@ export function ResultPanel({
                               </span>
                               <span className="batch-version-meta">
                                 {formatDuration(attempt.result_metadata?.audio_seconds)}
+                                {attemptModel ? ' · ' + attemptModel : ''}
                                 {attempt.result_metadata?.used_seed !== undefined
                                   ? ' · seed ' +
                                     String(attempt.result_metadata.used_seed)
@@ -296,6 +323,7 @@ export function ResultPanel({
                       assets={assets}
                       loras={loras}
                       activeFamily={activeFamily}
+                      activeVariant={activeVariant}
                       idPrefix={'batch-segment-' + segment.id}
                       disabled={false}
                     />

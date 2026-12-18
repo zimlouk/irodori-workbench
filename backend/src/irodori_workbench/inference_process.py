@@ -10,7 +10,13 @@ import time
 from urllib.parse import urlsplit
 
 from .logs import ProcessLog
-from .settings import BaseModelSpec, Settings, base_model_problems
+from .settings import (
+    BaseModelSpec,
+    Settings,
+    base_model_problems,
+    infer_model_variant,
+    normalize_variant,
+)
 
 _V5_LEAK_PREFIXES = (
     "IRODORI_CHECKPOINT",
@@ -121,6 +127,28 @@ class ManagedInferenceSupervisor:
             return False, "推理端口已被外部进程占用；如需页内切换底模，请先停止外部服务"
         return True, None
 
+    def _match_live_spec(self, caps: dict, models: tuple[BaseModelSpec, ...]) -> BaseModelSpec | None:
+        live_id = caps.get("model_id")
+        if isinstance(live_id, str) and live_id.strip():
+            found = next((spec for spec in models if spec.id == live_id.strip()), None)
+            if found is not None:
+                return found
+        live_ckpt = (caps.get("runtime") or {}).get("checkpoint")
+        if isinstance(live_ckpt, str) and live_ckpt.strip():
+            try:
+                live_resolved = os.path.normcase(str(Path(live_ckpt).expanduser().resolve()))
+            except OSError:
+                live_resolved = os.path.normcase(live_ckpt.strip())
+            for spec in models:
+                if spec.checkpoint:
+                    try:
+                        spec_resolved = os.path.normcase(str(spec.checkpoint.resolve()))
+                    except OSError:
+                        spec_resolved = os.path.normcase(str(spec.checkpoint))
+                    if spec_resolved == live_resolved:
+                        return spec
+        return None
+
     def snapshot(self, live_inference: dict | None = None) -> dict:
         models = self.settings.base_models()
         items = []
@@ -130,6 +158,7 @@ class ManagedInferenceSupervisor:
                 "id": spec.id,
                 "name": spec.name,
                 "family": spec.family,
+                "variant": spec.variant,
                 "available": len(problems) == 0,
                 "error": "；".join(problems) if problems else None,
             })
@@ -139,16 +168,34 @@ class ManagedInferenceSupervisor:
             switching = self._switching
             switch_error = self._switch_error
             owned = self._child is not None and self._child.poll() is None
-        active_spec = self.settings.resolve_base_model(active_id)
         caps = (live_inference or {}).get("capabilities") or {}
+        live_spec = self._match_live_spec(caps, models) if (live_inference or {}).get("available") else None
+        active_spec = live_spec or self.settings.resolve_base_model(active_id)
         live_family = caps.get("model_family")
         active_family = live_family if live_family in {"v4", "v5"} else (active_spec.family if active_spec else "v4")
+        live_ckpt = (caps.get("runtime") or {}).get("checkpoint")
+        live_variant = normalize_variant(caps.get("model_variant"))
+        if live_variant:
+            active_variant = live_variant
+        elif isinstance(live_ckpt, str) and live_ckpt.strip():
+            active_variant = infer_model_variant(active_family, Path(live_ckpt))
+        elif active_spec and active_spec.family == active_family:
+            active_variant = active_spec.variant
+        else:
+            active_variant = active_family
+        active_checkpoint = (
+            live_ckpt.strip()
+            if isinstance(live_ckpt, str) and live_ckpt.strip()
+            else (str(active_spec.checkpoint) if active_spec and active_spec.checkpoint else None)
+        )
         can_switch, reason = self._can_switch_status()
         return {
             "items": items,
-            "active_id": active_spec.id if active_spec else None,
-            "active_name": active_spec.name if active_spec else None,
+            "active_id": active_spec.id if active_spec else (caps.get("model_id") if isinstance(caps.get("model_id"), str) else None),
+            "active_name": active_spec.name if active_spec else (caps.get("model_name") if isinstance(caps.get("model_name"), str) else None),
             "active_family": active_family,
+            "active_variant": active_variant,
+            "active_checkpoint": active_checkpoint,
             "can_switch": can_switch,
             "cannot_switch_reason": reason,
             "switching": switching,
@@ -200,6 +247,10 @@ class ManagedInferenceSupervisor:
             ("--codec", spec.codec),
             ("--env-file", spec.env_file),
             ("--dependency-site-packages", spec.dependency_site_packages),
+            ("--model-id", spec.id),
+            ("--model-name", spec.name),
+            ("--model-family", spec.family),
+            ("--model-variant", spec.variant),
         ]:
             if value:
                 arguments += [flag, str(value)]

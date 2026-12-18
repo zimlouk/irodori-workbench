@@ -2,7 +2,9 @@ import { useMemo } from 'react'
 import type { BaseModelFamily, Lora } from './types'
 import {
   checkpointOptionLabel,
+  formatVariantLabel,
   groupLoraRuns,
+  isLoraCompatible,
   runOptionLabel,
 } from './lora-label'
 
@@ -11,6 +13,7 @@ interface LoraPickerProps {
   value: string | null
   loras: Lora[]
   activeFamily?: BaseModelFamily
+  activeVariant?: string
   disabled?: boolean
   emptyOptionLabel?: string
   unknownOptionLabel?: (id: string) => string
@@ -24,6 +27,7 @@ export function LoraPicker({
   value,
   loras,
   activeFamily,
+  activeVariant,
   disabled = false,
   emptyOptionLabel = '基础模型（不加载 LoRA）',
   unknownOptionLabel = (missingId) => '未知 LoRA（' + missingId + '）',
@@ -32,8 +36,8 @@ export function LoraPicker({
   onChange,
 }: LoraPickerProps) {
   const grouped = useMemo(
-    () => groupLoraRuns(loras, value, activeFamily),
-    [loras, value, activeFamily],
+    () => groupLoraRuns(loras, value, activeFamily, activeVariant),
+    [loras, value, activeFamily, activeVariant],
   )
 
   const {
@@ -48,8 +52,11 @@ export function LoraPicker({
   const unknownValue = value && !selectedLora ? '__unknown__:' + value : null
   const runSelectValue = selectedRun ? selectedRun.runId : (unknownValue ?? '')
   const runIncompatible = Boolean(
-    activeFamily && selectedRun && selectedRun.modelFamily !== activeFamily,
+    (activeFamily || activeVariant) &&
+      selectedRun &&
+      !isLoraCompatible(selectedRun.modelFamily, selectedRun.modelVariant, activeFamily, activeVariant),
   )
+  const activeLabel = formatVariantLabel(activeVariant, activeFamily)
 
   function handleRunChange(nextRunValue: string): void {
     if (!nextRunValue) {
@@ -103,9 +110,9 @@ export function LoraPicker({
                 </option>
               )),
             )}
-        {incompatibleRuns.length > 0 && activeFamily ? (
+        {incompatibleRuns.length > 0 && (activeFamily || activeVariant) ? (
           <optgroup
-            label={'其他底模版本 LoRA（与当前 ' + activeFamily + ' 不兼容）'}
+            label={'其他底模版本 LoRA（与当前 ' + activeLabel + ' 不兼容）'}
           >
             {incompatibleRuns.map((run) => (
               <option

@@ -21,11 +21,22 @@ codec = ""
 env_file = "" # Optional Server .env; do not commit private configuration.
 dependency_site_packages = "" # Optional legacy dependency fallback, never required for a clean install.
 
-# Optional selectable base models for managed mode (v4 and v5 can coexist):
+# Optional selectable base models for managed mode (v4-small, v4-large and v5-small can coexist):
 # [[inference.models]]
 # id = "v4.1-small"
 # name = "Irodori v4.1-Small"
 # family = "v4"
+# variant = "v4-small"
+# server_dir = ""
+# runtime_dir = ""
+# checkpoint = ""
+# env_file = ""
+#
+# [[inference.models]]
+# id = "v4-large"
+# name = "Irodori v4-Large"
+# family = "v4"
+# variant = "v4-large"
 # server_dir = ""
 # runtime_dir = ""
 # checkpoint = ""
@@ -35,6 +46,7 @@ dependency_site_packages = "" # Optional legacy dependency fallback, never requi
 # id = "v5-small"
 # name = "Irodori v5-Small"
 # family = "v5"
+# variant = "v5-small"
 # server_dir = ""
 # runtime_dir = ""
 # checkpoint = ""

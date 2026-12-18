@@ -4,27 +4,96 @@ import io
 import json
 import os
 import re
+import struct
 import wave
 from pathlib import Path
 
-from .settings import load_settings, voice_profile
+from .settings import load_settings, variant_label, voice_profile
 
-_VERSION_BUCKET_RE = re.compile(r'^v(\d+)$', re.IGNORECASE)
-_VERSION_SUFFIX_RE = re.compile(r'^(?P<stem>.+?)_v(?P<ver>\d+(?:_\d+)*)$', re.IGNORECASE)
-_PURE_VERSION_RE = re.compile(r'^v(?P<ver>\d+(?:_\d+)*)$', re.IGNORECASE)
+_VERSION_BUCKET_RE = re.compile(
+    r'^v(?P<major>\d+)(?:[._](?P<minor>\d+))?(?:[-_ ](?P<size>small|large))?$',
+    re.IGNORECASE,
+)
+_VERSION_SUFFIX_RE = re.compile(
+    r'^(?P<stem>.+?)_v(?P<ver>\d+(?:_\d+)*(?:[-_](?:small|large)(?:_\d+)?)?)$',
+    re.IGNORECASE,
+)
+_PURE_VERSION_RE = re.compile(
+    r'^v(?P<ver>\d+(?:_\d+)*(?:[-_](?:small|large)(?:_\d+)?)?)$',
+    re.IGNORECASE,
+)
 _CHECKPOINT_DIR_RE = re.compile(r'^checkpoint(?:_|$)', re.IGNORECASE)
 _BEST_VAL_RE = re.compile(r'^checkpoint_best_val_loss_(\d+)_(\d+(?:\.\d+)?)$', re.IGNORECASE)
 _STEP_CP_RE = re.compile(r'^checkpoint_(\d+)$', re.IGNORECASE)
 _META_V3_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v([0-3])(?:\b|[-_.])', re.IGNORECASE)
 _META_V5_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v5(?:\b|[-_.])', re.IGNORECASE)
 _META_V4_RE = re.compile(r'irodori[-_ ]tts[^/\\]*v4(?:\b|[-_.])', re.IGNORECASE)
+_SIZE_TOKEN_RE = re.compile(r'(?:^|[^a-z0-9])(small|large)(?=$|[^a-z0-9])', re.IGNORECASE)
+_BLOCK_IDX_RE = re.compile(r'(?:^|\.)blocks\.(\d+)\.')
+_BLOCK_ATTN_LORA_A_RE = re.compile(r'(?:^|\.)blocks\.\d+\.attention\.(?:wq|wk|wv|wo|gate)\.lora_A\.weight$')
+_BLOCK_ATTN_LORA_B_RE = re.compile(
+    r'(?:^|\.)blocks\.\d+\.attention\.(?:wq|wk|wv|wo|wk_text|wv_text|wk_caption|wv_caption|wk_speaker|wv_speaker|gate)\.lora_B\.weight$'
+)
 
 
 def _is_adapter_dir(path: Path) -> bool:
     return (path / 'adapter_config.json').is_file() and (path / 'adapter_model.safetensors').is_file()
 
 
-def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts: tuple[str, ...] = ()) -> str:
+def _detect_safetensors_size(checkpoint_dir: Path) -> str | None:
+    st_path = checkpoint_dir / 'adapter_model.safetensors'
+    if not st_path.is_file():
+        return None
+    try:
+        with st_path.open('rb') as handle:
+            raw_len = handle.read(8)
+            if len(raw_len) != 8:
+                return None
+            header_len = struct.unpack('<Q', raw_len)[0]
+            if header_len <= 2 or header_len > 10 * 1024 * 1024:
+                return None
+            header = json.loads(handle.read(header_len).decode('utf-8'))
+    except (OSError, ValueError, TypeError, struct.error):
+        return None
+    if not isinstance(header, dict):
+        return None
+    max_block = -1
+    saw_dim: int | None = None
+    saw_t5gemma = False
+    saw_modernbert = False
+    for key, info in header.items():
+        if key == '__metadata__' or not isinstance(info, dict):
+            continue
+        m_block = _BLOCK_IDX_RE.search(key)
+        if m_block:
+            idx = int(m_block.group(1))
+            if idx > max_block:
+                max_block = idx
+        shape = info.get('shape')
+        if isinstance(shape, list) and len(shape) == 2 and all(isinstance(v, int) for v in shape):
+            if _BLOCK_ATTN_LORA_A_RE.search(key):
+                saw_dim = shape[1]
+            elif _BLOCK_ATTN_LORA_B_RE.search(key):
+                saw_dim = shape[0]
+        if 'pretrained_text_backbone' in key:
+            if any(tok in key for tok in ('.self_attn.q_proj', '.self_attn.k_proj', '.self_attn.v_proj', '.self_attn.o_proj')):
+                saw_t5gemma = True
+            elif any(tok in key for tok in ('.attn.Wqkv', '.attn.Wo')):
+                saw_modernbert = True
+    if max_block >= 12 or saw_dim == 2048 or saw_t5gemma:
+        return 'large'
+    if saw_dim == 1280 or saw_modernbert:
+        return 'small'
+    return None
+
+
+def _detect_lora_family_and_variant(
+    checkpoint_dir: Path,
+    model_version: str = '',
+    rel_parts: tuple[str, ...] = (),
+) -> tuple[str, str]:
+    meta_family: str | None = None
+    meta_size: str | None = None
     meta_path = checkpoint_dir / 'irodori_lora_metadata.json'
     if meta_path.is_file():
         try:
@@ -35,23 +104,35 @@ def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts
                 or ''
             )
             if _META_V3_RE.search(base_ref):
-                return 'v3'
+                return 'v3', 'v3'
             if _META_V5_RE.search(base_ref):
-                return 'v5'
-            if _META_V4_RE.search(base_ref):
-                return 'v4'
+                meta_family = 'v5'
+            elif _META_V4_RE.search(base_ref):
+                meta_family = 'v4'
+            for part in reversed(re.split(r'[/\\]+', base_ref)):
+                matches = list(_SIZE_TOKEN_RE.finditer(part))
+                if matches:
+                    meta_size = matches[-1].group(1).lower()
+                    break
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 
     parent_parts = rel_parts[:-1] if (rel_parts and _CHECKPOINT_DIR_RE.match(rel_parts[-1])) else rel_parts
-    for seg in parent_parts:
-        bm = _VERSION_BUCKET_RE.match(seg)
-        if bm and int(bm.group(1)) < 4:
-            return f'v{bm.group(1)}'
-        sm = _VERSION_SUFFIX_RE.match(seg)
-        if sm and int(sm.group('ver').split('_')[0]) < 4:
-            return f"v{sm.group('ver').split('_')[0]}"
+    if meta_family is None:
+        for seg in parent_parts:
+            bm = _VERSION_BUCKET_RE.match(seg)
+            if bm and int(bm.group('major')) < 4:
+                legacy = f"v{bm.group('major')}"
+                return legacy, legacy
+            sm = _VERSION_SUFFIX_RE.match(seg)
+            if sm:
+                digits = re.findall(r'\d+', sm.group('ver'))
+                if digits and int(digits[0]) < 4:
+                    legacy = f'v{digits[0]}'
+                    return legacy, legacy
 
+    cfg_family: str | None = None
+    cfg_size: str | None = None
     cfg_path = checkpoint_dir / 'adapter_config.json'
     if cfg_path.is_file():
         try:
@@ -61,22 +142,56 @@ def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts
                 targets = [targets]
             joined = ' '.join(str(t) for t in targets)
             if any(tok in joined for tok in ('wk_voice', 'wv_voice', 'wk_style', 'wv_style', 'wk_latent', 'wv_latent')):
-                return 'v5'
-            if any(tok in joined for tok in ('wk_caption', 'wv_caption')):
-                return 'v4'
+                cfg_family = 'v5'
+            elif any(tok in joined for tok in ('wk_caption', 'wv_caption')):
+                cfg_family = 'v4'
+            if any(tok in joined for tok in ('q_proj', 'k_proj', 'v_proj', 'o_proj')):
+                cfg_size = 'large'
+            elif 'Wqkv' in joined:
+                cfg_size = 'small'
         except (OSError, ValueError, TypeError):
             pass
 
-    for seg in parent_parts:
+    path_family: str | None = None
+    path_size: str | None = None
+    for seg in reversed(parent_parts):
         bm = _VERSION_BUCKET_RE.match(seg)
-        if bm and int(bm.group(1)) == 5:
-            return 'v5'
+        if bm:
+            if int(bm.group('major')) == 5 and path_family is None:
+                path_family = 'v5'
+            elif int(bm.group('major')) == 4 and path_family is None:
+                path_family = 'v4'
+            if bm.group('size') and path_size is None:
+                path_size = bm.group('size').lower()
         sm = _VERSION_SUFFIX_RE.match(seg)
-        if sm and int(sm.group('ver').split('_')[0]) == 5:
-            return 'v5'
-    if model_version.startswith('v5'):
-        return 'v5'
-    return 'v4'
+        if sm:
+            digits = re.findall(r'\d+', sm.group('ver'))
+            if digits and int(digits[0]) == 5 and path_family is None:
+                path_family = 'v5'
+            size_matches = list(_SIZE_TOKEN_RE.finditer(sm.group('ver')))
+            if size_matches and path_size is None:
+                path_size = size_matches[-1].group(1).lower()
+        if path_size is None:
+            size_matches = list(_SIZE_TOKEN_RE.finditer(seg))
+            if size_matches:
+                path_size = size_matches[-1].group(1).lower()
+
+    if model_version and path_size is None:
+        size_m = _SIZE_TOKEN_RE.search(model_version)
+        if size_m:
+            path_size = size_m.group(1).lower()
+
+    family = meta_family or cfg_family or path_family or ('v5' if model_version.lower().startswith('v5') else 'v4')
+    if family not in {'v4', 'v5'}:
+        return family, family
+    st_size = _detect_safetensors_size(checkpoint_dir)
+    size = meta_size or st_size or cfg_size or path_size
+    variant = f'{family}-{size}' if size else family
+    return family, variant
+
+
+def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts: tuple[str, ...] = ()) -> str:
+    return _detect_lora_family_and_variant(checkpoint_dir, model_version, rel_parts)[0]
 
 
 def _discover_adapter_dirs(root: Path) -> list[Path]:
@@ -93,7 +208,7 @@ def _discover_adapter_dirs(root: Path) -> list[Path]:
                 continue
             if is_root:
                 bm = _VERSION_BUCKET_RE.match(name)
-                if bm and int(bm.group(1)) < 4:
+                if bm and int(bm.group('major')) < 4:
                     continue
             pruned.append(name)
         dirnames[:] = pruned
@@ -122,9 +237,9 @@ def _split_run_and_checkpoint(relative: Path) -> tuple[Path, str]:
 
 def _version_tuple(version_str: str, model_family: str) -> tuple[int, ...]:
     if version_str:
-        m = _PURE_VERSION_RE.match(version_str)
-        if m:
-            return tuple(int(part) for part in m.group('ver').split('_'))
+        nums = [int(part) for part in re.findall(r'\d+', version_str)]
+        if nums:
+            return tuple(nums)
     return (5,) if model_family == 'v5' else (4,)
 
 
@@ -272,26 +387,36 @@ def lora_catalog(settings_path: Path) -> list[dict]:
         }
 
     # First pass: parse paths and infer work_dir slug mappings from known characters.
-    parsed_entries: list[tuple[Path, dict, Path, str, str, str, str, str, str, str]] = []
+    parsed_entries: list[tuple[Path, dict, Path, str, str, str, str, str, str, str, str]] = []
     for resolved, rec in records.items():
         rel = resolved.relative_to(root) if resolved.is_relative_to(root) else Path(resolved.name)
         run_rel, checkpoint_name = _split_run_and_checkpoint(rel)
-        prelim_family = _detect_lora_family(resolved, '', rel.parts)
+        prelim_family, prelim_variant = _detect_lora_family_and_variant(resolved, '', rel.parts)
         if prelim_family not in {'v4', 'v5'}:
             if rec['_reg_index'] is None:
                 continue
-            prelim_family = 'v4'
+            prelim_family, prelim_variant = 'v4', 'v4'
         raw_family, model_version, run_label, work_slug = _parse_run_parts(run_rel, prelim_family, known_chars)
-        model_family = _detect_lora_family(resolved, model_version, rel.parts)
+        model_family, model_variant = _detect_lora_family_and_variant(resolved, model_version, rel.parts)
         if model_family not in {'v4', 'v5'}:
-            model_family = prelim_family
+            model_family, model_variant = prelim_family, prelim_variant
+        if model_variant.endswith('-large') and 'large' not in run_label.lower():
+            pretty = variant_label(model_variant, model_family)
+            if run_label.lower() == model_family:
+                run_label = pretty
+            else:
+                run_label = f'{pretty} / {run_label}'
+        elif _VERSION_BUCKET_RE.match(run_label):
+            bm = _VERSION_BUCKET_RE.match(run_label)
+            if bm and bm.group('size'):
+                run_label = variant_label(f"v{bm.group('major')}-{bm.group('size').lower()}", model_family)
         if work_slug and raw_family.casefold() in known_chars:
             work_dirs.setdefault(work_slug.casefold(), known_chars[raw_family.casefold()][2])
-        parsed_entries.append((resolved, rec, rel, run_rel.as_posix(), checkpoint_name, raw_family, model_version, run_label, work_slug, model_family))
+        parsed_entries.append((resolved, rec, rel, run_rel.as_posix(), checkpoint_name, raw_family, model_version, run_label, work_slug, model_family, model_variant))
 
     # Group by run_id to pick each run's default checkpoint and sort checkpoints cleanly.
     runs: dict[str, list[dict]] = {}
-    for resolved, rec, rel, run_id, checkpoint_name, raw_family, model_version, run_label, work_slug, model_family in parsed_entries:
+    for resolved, rec, rel, run_id, checkpoint_name, raw_family, model_version, run_label, work_slug, model_family, model_variant in parsed_entries:
         known = known_chars.get(raw_family.casefold())
         if known:
             family_key, char_name, work_name, _, _ = known
@@ -312,6 +437,7 @@ def lora_catalog(settings_path: Path) -> list[dict]:
             'run_label': run_label,
             'model_version': model_version,
             'model_family': model_family,
+            'model_variant': model_variant,
             'checkpoint': checkpoint_name,
             'is_default': False,
             'relative_path': rel.as_posix(),
@@ -345,12 +471,14 @@ def lora_catalog(settings_path: Path) -> list[dict]:
         min_reg = min(reg_indices) if reg_indices else 0
         ver_desc = _version_desc_key(rep['model_version'], rep['model_family'])
         family_rank = 0 if rep['model_family'] == 'v4' else 1
+        variant_rank = 1 if rep.get('model_variant', '').endswith('-large') else 0
         run_sort_key = (
             w_rank,
             unknown_work_name,
             c_rank,
             rep['family'].casefold(),
             family_rank,
+            variant_rank,
             has_reg,
             ver_desc,
             min_reg,
