@@ -89,7 +89,17 @@ export interface InferenceCapabilities {
     loading: boolean
     busy: boolean
     checkpoint?: string | null
+    empty_cache_interval?: number
   }
+}
+
+export interface RuntimeSettingsState {
+  empty_cache_interval: number
+  live_empty_cache_interval: number | null
+  supports_live_update: boolean
+  applied_live: boolean
+  launch_mode: string
+  message: string
 }
 
 export interface ServiceStatus {
@@ -103,6 +113,7 @@ export interface ServiceStatus {
     capabilities?: InferenceCapabilities
   }
   base_models?: BaseModelsState
+  runtime_settings?: RuntimeSettingsState
   version: string
 }
 

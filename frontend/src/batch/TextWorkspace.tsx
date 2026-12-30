@@ -43,14 +43,19 @@ interface TextWorkspaceProps {
   follow: boolean
   origin: string
   busy: boolean
+  saving: boolean
   savePaused: boolean
   canGenerate: boolean
   rightRef: RefObject<HTMLTextAreaElement | null>
+  activeSentenceIndex?: number | null
+  locateRequest?: { line: number; token: number } | null
   voiceControls?: ReactNode
   onSentenceFocus?: (index: number | null) => void
   onLeftChange: (value: string) => void
   onRightChange: (value: string) => void
-  onProcessingChange: (value: Processing) => void
+  onProcessingChange: (
+    value: Processing | ((current: Processing) => Processing),
+  ) => void
   onPasteNewBatch: () => void
   onClearNewBatch: () => void
   onGenerate: () => void
@@ -148,9 +153,12 @@ export function TextWorkspace({
   follow,
   origin,
   busy,
+  saving,
   savePaused,
   canGenerate,
   rightRef,
+  activeSentenceIndex = null,
+  locateRequest = null,
   voiceControls,
   onSentenceFocus,
   onLeftChange,
@@ -170,7 +178,7 @@ export function TextWorkspace({
       : 0
 
   function patchProcessing(next: Partial<Processing>): void {
-    onProcessingChange({ ...processing, ...next })
+    onProcessingChange((current) => ({ ...current, ...next }))
   }
 
   function insertEmotion(text: string): void {
@@ -200,75 +208,94 @@ export function TextWorkspace({
     }
   }
 
+  const leftStateClass = savePaused
+    ? 'paused'
+    : saving && leftDirty
+      ? 'saving'
+      : leftDirty
+        ? 'dirty'
+        : 'saved'
+  const leftStateLabel = savePaused
+    ? '保存暂停'
+    : saving && leftDirty
+      ? '正在保存并处理…'
+      : leftDirty
+        ? '等待自动保存…'
+        : '已保存'
+
+  const rightStateClass = savePaused
+    ? 'paused'
+    : saving && rightDirty
+      ? 'saving'
+      : rightDirty
+        ? 'dirty'
+        : 'saved'
+  const rightStateLabel = savePaused
+    ? '保存暂停'
+    : saving && rightDirty
+      ? '正在保存…'
+      : rightDirty
+        ? '等待自动保存…'
+        : '已保存'
+
+  function scrollToConflicts(): void {
+    document
+      .getElementById('batch-conflicts')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   return (
-    <section className="batch-text-section" aria-labelledby="batch-text-title">
-      <div className="batch-text-heading">
-        <div>
-          <p className="batch-kicker">文本与校对</p>
-          <h2 id="batch-text-title">原文与配音正文</h2>
-        </div>
-        <div className="batch-text-badges">
-          {follow ? <span className="batch-chip follow">跟随外部请求</span> : null}
-          {external ? <span className="batch-chip">来源：{origin}</span> : null}
-          {conflictCount > 0 ? (
-            <span className="batch-chip warn">{conflictCount} 处待确认</span>
-          ) : null}
-        </div>
-      </div>
+    <section
+      className={'batch-text-section batch-text-canvas' + (saving ? ' is-saving' : '')}
+      aria-label="原文与配音正文"
+    >
+      <div className="batch-saving-rail" aria-hidden={!saving} />
 
       <div className="batch-text-grid">
         <section className="batch-text-pane" aria-labelledby="batch-source-label">
           <div className="batch-pane-head">
-            <div>
-              <label id="batch-source-label" htmlFor="batch-source-text">
+            <div className="batch-pane-title-row">
+              <label
+                id="batch-source-label"
+                htmlFor="batch-source-text"
+                title="停止输入约 500 毫秒后自动处理并保存。"
+              >
                 原文
               </label>
-              <p>左侧改动停止约 500 毫秒后自动处理并保存。</p>
+              {follow ? <span className="batch-chip follow">跟随外部请求</span> : null}
+              {external ? <span className="batch-chip">来源：{origin}</span> : null}
             </div>
-            <span className={"batch-save-state" + (leftDirty ? " dirty" : "")}>
-              {savePaused ? '保存暂停' : leftDirty ? '等待自动保存' : '已自动保存'}
+            <span className={'batch-save-state ' + leftStateClass} role="status">
+              {saving && leftDirty ? (
+                <span className="batch-live-saving-dot" aria-hidden="true" />
+              ) : null}
+              {leftStateLabel}
             </span>
           </div>
 
-          <div className="batch-text-actions">
-            <button
-              className="quiet-button accent"
-              type="button"
-              onClick={onPasteNewBatch}
-              disabled={busy || savePaused}
-            >
-              粘贴为新一批
-            </button>
-            <button
-              className="quiet-button"
-              type="button"
-              onClick={onClearNewBatch}
-              disabled={busy || savePaused}
-            >
-              清空并开始新一批
-            </button>
-            <span className="batch-small-note">普通 Ctrl+V 只修改当前批次</span>
-          </div>
+          <div className="batch-pane-controls">
+            <div className="batch-text-actions">
+              <button
+                className="quiet-button accent"
+                type="button"
+                onClick={onPasteNewBatch}
+                disabled={busy || savePaused}
+              >
+                粘贴为新一批
+              </button>
+              <button
+                className="quiet-button"
+                type="button"
+                onClick={onClearNewBatch}
+                disabled={busy || savePaused}
+              >
+                清空并开始新一批
+              </button>
+              <span className="batch-small-note">Ctrl+V 只改当前批</span>
+            </div>
 
-          <textarea
-            id="batch-source-text"
-            className="batch-main-textarea"
-            value={leftText}
-            onChange={(event) => onLeftChange(event.target.value)}
-            placeholder="粘贴文章或台词。左侧会自动按当前规则提取和替换。"
-            spellCheck={false}
-          />
-          <div className="batch-text-meta">
-            <span>{countCharacters(leftText)} 字符</span>
-            <span>{processingLabel(processing.mode)}</span>
-            <span>
-              {processing.mode === 'passthrough' ? '不拆分原文' : '自动更新右侧'}
-            </span>
-          </div>
-
-          <div className="batch-processing">
-            <fieldset className="batch-mode-group">
-              <legend>文本处理方式</legend>
+            <fieldset className="batch-mode-group batch-mode-inline">
+              <legend className="sr-only">文本处理方式</legend>
               {PROCESSING_MODES.map((mode) => {
                 const copy = PROCESSING_MODE_COPY[mode]
                 return (
@@ -291,141 +318,188 @@ export function TextWorkspace({
                 )
               })}
             </fieldset>
+          </div>
 
-            <div className="batch-mode-rules">
-              <ProcessingRulesDetails processing={processing} mode={processing.mode} />
-            </div>
+          <textarea
+            id="batch-source-text"
+            className="batch-main-textarea"
+            value={leftText}
+            onChange={(event) => onLeftChange(event.target.value)}
+            placeholder="粘贴文章或台词。左侧会自动按当前规则提取和替换。"
+            spellCheck={false}
+          />
+          <div className="batch-text-meta">
+            <span>{countCharacters(leftText)} 字符</span>
+            <span>{processingLabel(processing.mode)}</span>
+            <span>
+              {conflictCount > 0
+                ? '存在待确认冲突 · 校对内容受保护'
+                : processing.mode === 'passthrough'
+                  ? '不拆分原文'
+                  : '自动更新右侧'}
+            </span>
+          </div>
 
+          <div className="batch-processing">
             <details className="batch-processing-details">
-              <summary>查看／调整处理规则与关键词替换</summary>
-              <p className="batch-rule-overview">
-                这里调整左侧原文的处理方式。当前：
-                {PROCESSING_MODE_COPY[processing.mode].label}，长句阈值{' '}
-                {processing.limit} 字，短句阈值 {processing.short} 字，合并短句
-                {processing.merge_short ? '已开启' : '已关闭'}。右侧配音正文的手工修改只保存，不会自动应用这些规则。
-              </p>
-              <div className="batch-processing-grid">
-                <label className="batch-field">
-                  <span>长句拆分阈值（字）</span>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={processing.limit}
-                    onChange={(event) =>
-                      patchProcessing({ limit: Number(event.target.value) })
-                    }
-                    disabled={busy}
-                  />
-                </label>
-                <label className="batch-field">
-                  <span>短句阈值（字）</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={processing.short}
-                    onChange={(event) =>
-                      patchProcessing({ short: Number(event.target.value) })
-                    }
-                    disabled={busy}
-                  />
-                </label>
+              <summary>
+                处理规则与关键词替换 · 当前：{PROCESSING_MODE_COPY[processing.mode].label}（上限 {processing.limit} 字）
+              </summary>
+              <div className="batch-processing-details-body">
+                <ProcessingRulesDetails processing={processing} mode={processing.mode} />
+                <div className="batch-processing-grid">
+                  <label className="batch-field">
+                    <span>长句拆分阈值（字）</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={processing.limit}
+                      onChange={(event) =>
+                        patchProcessing({ limit: Number(event.target.value) })
+                      }
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="batch-field">
+                    <span>短句阈值（字）</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={processing.short}
+                      onChange={(event) =>
+                        patchProcessing({ short: Number(event.target.value) })
+                      }
+                      disabled={busy}
+                    />
+                  </label>
+                </div>
+                <div className="batch-check-row">
+                  <label className="batch-check">
+                    <input
+                      type="checkbox"
+                      checked={processing.merge_short}
+                      onChange={(event) =>
+                        patchProcessing({ merge_short: event.target.checked })
+                      }
+                      disabled={busy}
+                    />
+                    <span>合并连续短句（保留停顿边界）</span>
+                  </label>
+                  <label
+                    className="batch-check batch-include-double"
+                    title="include_double：同时提取『…』内容。这里的『』是非 ASCII 双引号，不是英文半角双引号。仅文章提取模式生效。"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={processing.include_double}
+                      onChange={(event) =>
+                        patchProcessing({ include_double: event.target.checked })
+                      }
+                      disabled={busy}
+                    />
+                    <span>同时提取『…』内容</span>
+                  </label>
+                </div>
+                <ReplacementRulesEditor
+                  key={rulesScopeKey}
+                  persistentRules={processing.persistent_rules}
+                  temporaryRules={processing.temporary_rules}
+                  savedPersistentRules={savedPersistentRules}
+                  disabled={savePaused}
+                  onApply={(field, value) => patchProcessing({ [field]: value })}
+                  onSavePersistent={onSavePersistentRules}
+                />
+                <p className="batch-rule-note">
+                  处理时先逐条应用长期关键词替换，再逐条应用本次关键词替换，都是字面替换；文章提取和一行一个音频才会执行合并与拆分，原样直通不替换、不合并、不拆分。
+                </p>
               </div>
-              <div className="batch-check-row">
-                <label className="batch-check">
-                  <input
-                    type="checkbox"
-                    checked={processing.merge_short}
-                    onChange={(event) =>
-                      patchProcessing({ merge_short: event.target.checked })
-                    }
-                    disabled={busy}
-                  />
-                  <span>合并连续短句（保留停顿边界）</span>
-                </label>
-                <label
-                  className="batch-check batch-include-double"
-                  title="include_double：同时提取『…』内容。这里的『』是非 ASCII 双引号，不是英文半角双引号。仅文章提取模式生效。"
-                >
-                  <input
-                    type="checkbox"
-                    checked={processing.include_double}
-                    onChange={(event) =>
-                      patchProcessing({ include_double: event.target.checked })
-                    }
-                    disabled={busy}
-                  />
-                  <span>同时提取『…』内容</span>
-                </label>
-              </div>
-              <ReplacementRulesEditor key={rulesScopeKey}
-                persistentRules={processing.persistent_rules}
-                temporaryRules={processing.temporary_rules}
-                savedPersistentRules={savedPersistentRules}
-                disabled={savePaused}
-                onApply={(field,value)=>patchProcessing({[field]:value})}
-                onSavePersistent={onSavePersistentRules}
-              />
-              <p className="batch-rule-note">
-                处理时先逐条应用长期关键词替换，再逐条应用本次关键词替换，都是字面替换；文章提取和一行一个音频才会执行合并与拆分，原样直通不替换、不合并、不拆分。
-              </p>
             </details>
           </div>
         </section>
 
         <section className="batch-text-pane" aria-labelledby="batch-script-label">
           <div className="batch-pane-head">
-            <div>
-              <label id="batch-script-label" htmlFor="batch-script-text">
+            <div className="batch-pane-title-row">
+              <label
+                id="batch-script-label"
+                htmlFor="batch-script-text"
+                title="手工校对只保存，不会再次拆分、替换或合并。"
+              >
                 配音正文
               </label>
-              <p>手工修改只保存，不会再次拆分、替换或合并。</p>
+              {conflictCount > 0 ? (
+                <button
+                  type="button"
+                  className="batch-chip warn batch-conflict-jump"
+                  onClick={scrollToConflicts}
+                >
+                  {conflictCount} 处待确认 · 去处理
+                </button>
+              ) : null}
             </div>
-            <span className={"batch-save-state" + (rightDirty ? " dirty" : "")}>
-              {savePaused ? '保存暂停' : rightDirty ? '等待自动保存' : '已自动保存'}
+            <span className={'batch-save-state ' + rightStateClass} role="status">
+              {saving && rightDirty ? (
+                <span className="batch-live-saving-dot" aria-hidden="true" />
+              ) : null}
+              {rightStateLabel}
             </span>
           </div>
 
-          {voiceControls ? (
-            <div className="batch-voice-controls">{voiceControls}</div>
-          ) : null}
+          <div className="batch-pane-controls">
+            <div className="batch-generate-row">
+              <button
+                className={
+                  'primary-button' +
+                  (generationCount === 0 ? ' is-idle' : '') +
+                  (conflictCount > 0 && generationCount > 0 ? ' has-conflict' : '')
+                }
+                type="button"
+                onClick={onGenerate}
+                disabled={busy || savePaused || !canGenerate}
+                title={
+                  activeSegments > 0
+                    ? '有 ' + String(activeSegments) + ' 句正在生成；提交不会中断当前推理。'
+                    : '只提交缺失、已修改或失败的句子。点击前会先保存右侧当前正文。'
+                }
+              >
+                {generationCount === 0
+                  ? '生成未完成／已修改 0 句'
+                  : '生成未完成／已修改 ' + String(generationCount) + ' 句'}
+              </button>
+              <button
+                className="quiet-button"
+                type="button"
+                onClick={onGenerateAll}
+                disabled={busy || savePaused || !canGenerate}
+              >
+                全部重新生成
+              </button>
+            </div>
 
-          <div className="batch-generate-row">
-            <button
-              className="primary-button"
-              type="button"
-              onClick={onGenerate}
-              disabled={busy || savePaused || !canGenerate}
-            >
-              生成未完成／已修改 {generationCount} 句
-            </button>
-            <button
-              className="quiet-button"
-              type="button"
-              onClick={onGenerateAll}
-              disabled={busy || savePaused || !canGenerate}
-            >
-              全部重新生成
-            </button>
+            {voiceControls ? (
+              <div className="batch-voice-controls">{voiceControls}</div>
+            ) : null}
           </div>
-          <p className="batch-generate-note">
-            {activeSegments > 0
-              ? '有 ' + String(activeSegments) + ' 句正在生成；提交不会中断当前推理。'
-              : '只提交缺失、已修改或失败的句子。点击前会先保存右侧当前正文。'}
-          </p>
 
           <ScriptEditor
             value={rightText}
             textareaRef={rightRef}
             onChange={onRightChange}
             onSentenceFocus={onSentenceFocus}
+            activeSentenceIndex={activeSentenceIndex}
+            locateRequest={locateRequest}
             limit={characterLimit}
             placeholder="一行一个音频。左侧处理后自动填充，也可以直接手工校对。"
           />
           <p className="script-editor-legend">
-            <span>每行左侧显示句序号和字符数，空行不编号；点击可定位。</span>
-            <span>不计首尾空白，包含标点；字数不代表音频时长。</span>
+            <span>每行左侧显示句序号和字符数，点击可定位；高亮相对应“第 N 句音色”。</span>
+            {activeSegments > 0 ? (
+              <span className="batch-active-gen-hint">
+                有 {activeSegments} 句正在生成，继续编辑不会中断推理。
+              </span>
+            ) : null}
             {characterLimit > 0 ? (
               <span className="warn">
                 超过 {characterLimit} 字的行会标色提醒，不会自动修改正文。

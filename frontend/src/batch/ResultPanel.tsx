@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { Asset, BaseModelFamily, Lora } from '../types'
 import type { P2Overrides, P2Preset } from '../p2-api'
@@ -16,6 +16,9 @@ import {
   statusLabel,
 } from './model'
 import { matchingVoice, voiceName } from './voice-selection'
+
+const RESULT_PAGE_SIZE = 60
+type ResultFilter = 'all' | 'pending' | 'ready' | 'failed'
 
 interface ResultPanelProps {
   batch: Batch | null
@@ -78,24 +81,74 @@ export function ResultPanel({
 }: ResultPanelProps) {
   const [expandedSettings, setExpandedSettings] = useState<Record<string, boolean>>({})
   const [expandedVersions, setExpandedVersions] = useState<Record<string, boolean>>({})
+  const [filter, setFilter] = useState<ResultFilter>('all')
+  const [visibleLimit, setVisibleLimit] = useState(RESULT_PAGE_SIZE)
+
+  useEffect(() => {
+    setVisibleLimit(RESULT_PAGE_SIZE)
+    setFilter('all')
+  }, [batch?.id])
+
+  const counts = useMemo(() => {
+    if (!batch) return { total: 0, ready: 0, pending: 0, failed: 0 }
+    let ready = 0
+    let pending = 0
+    let failed = 0
+    for (const seg of batch.segments) {
+      const st = segmentStatus(seg)
+      if (st === 'ready') ready += 1
+      else if (st === 'failed') failed += 1
+      else pending += 1
+    }
+    return { total: batch.segments.length, ready, pending, failed }
+  }, [batch])
+
+  const filteredEntries = useMemo(() => {
+    if (!batch) return []
+    const entries = batch.segments.map((segment, index) => ({
+      segment,
+      index,
+      status: segmentStatus(segment),
+    }))
+    if (filter === 'all') return entries
+    if (filter === 'ready') return entries.filter((e) => e.status === 'ready')
+    if (filter === 'failed') {
+      return entries.filter((e) => e.status === 'failed')
+    }
+    return entries.filter((e) => e.status !== 'ready' && e.status !== 'failed')
+  }, [batch, filter])
+
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleLimit),
+    [filteredEntries, visibleLimit],
+  )
+
+  const voiceLabels = useMemo(() => {
+    const map: Record<string, { label: string; title: string }> = {}
+    if (!batch) return map
+    for (const entry of visibleEntries) {
+      const localOverrides = overrides[entry.segment.id] ?? entry.segment.overrides
+      if (Object.keys(localOverrides).length === 0) continue
+      const effective = effectiveConfigFor(batch.config, localOverrides)
+      const preset = matchingVoice(effective, presets)
+      map[entry.segment.id] = {
+        label: preset ? preset.voice_name : '独立音色／参数',
+        title: preset ? voiceName(preset) : '本句自定义音色／参数',
+      }
+    }
+    return map
+  }, [batch, visibleEntries, overrides, presets])
 
   if (!batch) {
     return (
       <section className="batch-results" aria-labelledby="batch-results-title">
         <div className="batch-section-head">
-          <div>
-            <p className="batch-kicker">结果</p>
-            <h2 id="batch-results-title">当前批次结果</h2>
-          </div>
+          <h2 id="batch-results-title">当前批次结果</h2>
         </div>
         <p className="batch-empty">还没有批次。在左侧输入或粘贴文本后会自动保留。</p>
       </section>
     )
   }
-
-  const completed = batch.segments.filter(
-    (segment) => segmentStatus(segment) === 'ready',
-  ).length
 
   function toggle(
     setter: Dispatch<SetStateAction<Record<string, boolean>>>,
@@ -118,27 +171,74 @@ export function ResultPanel({
   return (
     <section className="batch-results" aria-labelledby="batch-results-title">
       <div className="batch-section-head">
-        <div>
-          <p className="batch-kicker">结果</p>
+        <div className="batch-results-title-group">
           <h2 id="batch-results-title">当前批次结果</h2>
+          <span className="batch-results-counter">
+            {counts.ready} / {counts.total} 句就绪
+          </span>
         </div>
-        <p className="batch-section-note">
-          {completed} / {batch.segments.length} 句就绪 · 点台词可定位右侧正文行
-        </p>
+        <div className="batch-results-toolbar">
+          {counts.total > 0 ? (
+            <div className="batch-filter-pills" role="tablist" aria-label="按状态筛选结果">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'all'}
+                className={'batch-filter-pill' + (filter === 'all' ? ' is-active' : '')}
+                onClick={() => { setFilter('all'); setVisibleLimit(RESULT_PAGE_SIZE) }}
+              >
+                全部 {counts.total}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'pending'}
+                className={'batch-filter-pill' + (filter === 'pending' ? ' is-active' : '')}
+                onClick={() => { setFilter('pending'); setVisibleLimit(RESULT_PAGE_SIZE) }}
+              >
+                待处理 {counts.pending}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'ready'}
+                className={'batch-filter-pill' + (filter === 'ready' ? ' is-active' : '')}
+                onClick={() => { setFilter('ready'); setVisibleLimit(RESULT_PAGE_SIZE) }}
+              >
+                已就绪 {counts.ready}
+              </button>
+              {counts.failed > 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === 'failed'}
+                  className={'batch-filter-pill is-warn' + (filter === 'failed' ? ' is-active' : '')}
+                  onClick={() => { setFilter('failed'); setVisibleLimit(RESULT_PAGE_SIZE) }}
+                >
+                  异常 {counts.failed}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="batch-section-note">点击台词可定位并滚动右侧正文行</p>
+        </div>
       </div>
 
       {batch.segments.length === 0 ? (
         <p className="batch-empty">右侧还没有非空台词。保存正文后，这里会按句显示状态。</p>
+      ) : filteredEntries.length === 0 ? (
+        <p className="batch-empty">当前筛选条件下没有台词。</p>
       ) : (
+        <>
         <div className="batch-result-table" role="list">
-          {batch.segments.map((segment, index) => {
-            const status = segmentStatus(segment)
+          {visibleEntries.map(({ segment, index, status }) => {
             const job = currentJob(segment)
             const settingsOpen = expandedSettings[segment.id] === true
             const versionsOpen = expandedVersions[segment.id] === true
             const localOverrides = overrides[segment.id] ?? segment.overrides
-            const effective = effectiveConfigFor(batch.config, localOverrides)
-            const preset = matchingVoice(effective, presets)
+            const effective = settingsOpen ? effectiveConfigFor(batch.config, localOverrides) : null
+            const voiceBadge = voiceLabels[segment.id]
+            const hasGeneratedOnce = status === 'ready' || status === 'stale' || segment.attempts.length > 0
             return (
               <article className="batch-result-block" key={segment.id} role="listitem">
                 <div className="batch-result-row">
@@ -151,9 +251,9 @@ export function ResultPanel({
                   >
                     {segment.text}
                   </button>
-                  {Object.keys(localOverrides).length > 0 ? <span className="batch-voice-label"
-                    title={preset ? voiceName(preset) : '本句自定义音色／参数'}>
-                    {preset ? preset.voice_name : '独立音色／参数'}
+                  {voiceBadge ? <span className="batch-voice-label"
+                    title={voiceBadge.title}>
+                    {voiceBadge.label}
                   </span> : null}</div>
                   <span className={'batch-status ' + status}>
                     {statusLabel(status)}
@@ -172,7 +272,7 @@ export function ResultPanel({
                       定位音频
                     </button>
                     <button
-                      className="quiet-button"
+                      className={'quiet-button' + (job && job.audio_url && !job.purged ? ' accent' : '')}
                       type="button"
                       onClick={() => playCurrent(segment)}
                       disabled={!job || !job.audio_url || job.purged}
@@ -180,12 +280,13 @@ export function ResultPanel({
                       播放
                     </button>
                     <button
-                      className="quiet-button accent"
+                      className={'quiet-button' + (hasGeneratedOnce ? '' : ' accent')}
                       type="button"
                       onClick={() => onReroll(segment.id)}
                       disabled={busy || savePaused}
+                      title={hasGeneratedOnce ? '单独重新生成这一句（高优先级）' : '立即单独生成这一句'}
                     >
-                      重抽
+                      {hasGeneratedOnce ? '重抽' : '生成本句'}
                     </button>
                     <button
                       className="quiet-button"
@@ -327,21 +428,45 @@ export function ResultPanel({
                       idPrefix={'batch-segment-' + segment.id}
                       disabled={false}
                     />
-                    <details className="batch-effective-preview">
-                      <summary>有效配置预览</summary>
-                      <ConfigSummary
-                        config={effective}
-                        assets={assets}
-                        loras={loras}
-                        activeFamily={activeFamily}
-                      />
-                    </details>
+                    {effective ? (
+                      <details className="batch-effective-preview">
+                        <summary>有效配置预览</summary>
+                        <ConfigSummary
+                          config={effective}
+                          assets={assets}
+                          loras={loras}
+                          activeFamily={activeFamily}
+                        />
+                      </details>
+                    ) : null}
                   </div>
                 ) : null}
               </article>
             )
           })}
         </div>
+        {filteredEntries.length > visibleLimit ? (
+          <div className="batch-results-more">
+            <span>
+              当前显示前 {visibleEntries.length} / {filteredEntries.length} 句
+            </span>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setVisibleLimit((v) => v + RESULT_PAGE_SIZE)}
+            >
+              再显示 {Math.min(RESULT_PAGE_SIZE, filteredEntries.length - visibleLimit)} 句
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setVisibleLimit(filteredEntries.length)}
+            >
+              展开全部 {filteredEntries.length} 句
+            </button>
+          </div>
+        ) : null}
+        </>
       )}
 
       <div className="batch-results-foot">

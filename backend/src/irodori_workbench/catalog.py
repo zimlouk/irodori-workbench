@@ -5,10 +5,44 @@ import json
 import os
 import re
 import struct
+import threading
+import time
 import wave
 from pathlib import Path
 
 from .settings import load_settings, variant_label, voice_profile
+
+_CATALOG_CACHE_LOCK = threading.RLock()
+_CATALOG_CACHE_TTL_SECONDS = 15.0
+# Keyed by (resolved_settings, settings_mtime_ns, resolved_root, root_mtime_ns, profile_sig)
+_CATALOG_CACHE: dict[tuple, tuple[float, list[dict], dict[str, dict]]] = {}
+# Per-checkpoint parsed (family, variant, raw_meta_size, st_size, cfg_size) cache keyed by file mtimes
+_CHECKPOINT_META_CACHE: dict[tuple, tuple[str, str]] = {}
+
+
+def invalidate_lora_catalog_cache() -> None:
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE.clear()
+
+
+def _safe_mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return -1
+
+
+def _profile_signature() -> tuple[str, int]:
+    env_profile = os.environ.get('IRODORI_VOICE_PROFILE', '')
+    if env_profile:
+        p = Path(env_profile)
+        return (str(p), _safe_mtime_ns(p))
+    settings = load_settings()
+    p = getattr(settings, 'voice_profile', None)
+    if p:
+        pp = Path(p)
+        return (str(pp), _safe_mtime_ns(pp))
+    return ('', -1)
 
 _VERSION_BUCKET_RE = re.compile(
     r'^v(?P<major>\d+)(?:[._](?P<minor>\d+))?(?:[-_ ](?P<size>small|large))?$',
@@ -92,9 +126,24 @@ def _detect_lora_family_and_variant(
     model_version: str = '',
     rel_parts: tuple[str, ...] = (),
 ) -> tuple[str, str]:
+    meta_path = checkpoint_dir / 'irodori_lora_metadata.json'
+    cfg_path = checkpoint_dir / 'adapter_config.json'
+    st_path = checkpoint_dir / 'adapter_model.safetensors'
+    cache_key = (
+        str(checkpoint_dir),
+        model_version,
+        rel_parts,
+        _safe_mtime_ns(meta_path),
+        _safe_mtime_ns(cfg_path),
+        _safe_mtime_ns(st_path),
+    )
+    with _CATALOG_CACHE_LOCK:
+        cached = _CHECKPOINT_META_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     meta_family: str | None = None
     meta_size: str | None = None
-    meta_path = checkpoint_dir / 'irodori_lora_metadata.json'
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding='utf-8'))
@@ -104,7 +153,10 @@ def _detect_lora_family_and_variant(
                 or ''
             )
             if _META_V3_RE.search(base_ref):
-                return 'v3', 'v3'
+                res = ('v3', 'v3')
+                with _CATALOG_CACHE_LOCK:
+                    _CHECKPOINT_META_CACHE[cache_key] = res
+                return res
             if _META_V5_RE.search(base_ref):
                 meta_family = 'v5'
             elif _META_V4_RE.search(base_ref):
@@ -123,17 +175,22 @@ def _detect_lora_family_and_variant(
             bm = _VERSION_BUCKET_RE.match(seg)
             if bm and int(bm.group('major')) < 4:
                 legacy = f"v{bm.group('major')}"
-                return legacy, legacy
+                res = (legacy, legacy)
+                with _CATALOG_CACHE_LOCK:
+                    _CHECKPOINT_META_CACHE[cache_key] = res
+                return res
             sm = _VERSION_SUFFIX_RE.match(seg)
             if sm:
                 digits = re.findall(r'\d+', sm.group('ver'))
                 if digits and int(digits[0]) < 4:
                     legacy = f'v{digits[0]}'
-                    return legacy, legacy
+                    res = (legacy, legacy)
+                    with _CATALOG_CACHE_LOCK:
+                        _CHECKPOINT_META_CACHE[cache_key] = res
+                    return res
 
     cfg_family: str | None = None
     cfg_size: str | None = None
-    cfg_path = checkpoint_dir / 'adapter_config.json'
     if cfg_path.is_file():
         try:
             cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
@@ -183,11 +240,17 @@ def _detect_lora_family_and_variant(
 
     family = meta_family or cfg_family or path_family or ('v5' if model_version.lower().startswith('v5') else 'v4')
     if family not in {'v4', 'v5'}:
-        return family, family
-    st_size = _detect_safetensors_size(checkpoint_dir)
+        res = (family, family)
+        with _CATALOG_CACHE_LOCK:
+            _CHECKPOINT_META_CACHE[cache_key] = res
+        return res
+    st_size = None if meta_size else _detect_safetensors_size(checkpoint_dir)
     size = meta_size or st_size or cfg_size or path_size
     variant = f'{family}-{size}' if size else family
-    return family, variant
+    res = (family, variant)
+    with _CATALOG_CACHE_LOCK:
+        _CHECKPOINT_META_CACHE[cache_key] = res
+    return res
 
 
 def _detect_lora_family(checkpoint_dir: Path, model_version: str = '', rel_parts: tuple[str, ...] = ()) -> str:
@@ -317,7 +380,7 @@ def _parse_run_parts(run_rel: Path, model_family: str, known_chars: dict) -> tup
     return family, ver, run_label, ''
 
 
-def lora_catalog(settings_path: Path) -> list[dict]:
+def _build_lora_catalog(settings_path: Path) -> tuple[list[dict], dict[str, dict]]:
     data = json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.is_file() else {}
     settings = load_settings()
     fallback = settings.lora_dir if settings_path.resolve() == settings.lora_settings else settings_path.parent.parent / 'lora_output'
@@ -368,13 +431,15 @@ def lora_catalog(settings_path: Path) -> list[dict]:
         }
 
     records: dict[Path, dict] = dict(registered_by_path)
+    detected_prelim: dict[Path, tuple[str, str]] = {}
     for resolved in _discover_adapter_dirs(root):
         if resolved in records:
             records[resolved]['available'] = True
             continue
         rel = resolved.relative_to(root)
-        family_ver = _detect_lora_family(resolved, '', rel.parts)
-        if family_ver not in {'v4', 'v5'}:
+        prelim = _detect_lora_family_and_variant(resolved, '', rel.parts)
+        detected_prelim[resolved] = prelim
+        if prelim[0] not in {'v4', 'v5'}:
             continue
         path_str = str(resolved)
         records[resolved] = {
@@ -391,13 +456,17 @@ def lora_catalog(settings_path: Path) -> list[dict]:
     for resolved, rec in records.items():
         rel = resolved.relative_to(root) if resolved.is_relative_to(root) else Path(resolved.name)
         run_rel, checkpoint_name = _split_run_and_checkpoint(rel)
-        prelim_family, prelim_variant = _detect_lora_family_and_variant(resolved, '', rel.parts)
+        prelim_family, prelim_variant = detected_prelim.get(resolved) or _detect_lora_family_and_variant(resolved, '', rel.parts)
         if prelim_family not in {'v4', 'v5'}:
             if rec['_reg_index'] is None:
                 continue
             prelim_family, prelim_variant = 'v4', 'v4'
         raw_family, model_version, run_label, work_slug = _parse_run_parts(run_rel, prelim_family, known_chars)
-        model_family, model_variant = _detect_lora_family_and_variant(resolved, model_version, rel.parts)
+        # Only re-evaluate if model_version adds missing size info or v5 hint.
+        if model_version and (prelim_variant == prelim_family or model_version.lower().startswith('v5') != (prelim_family == 'v5')):
+            model_family, model_variant = _detect_lora_family_and_variant(resolved, model_version, rel.parts)
+        else:
+            model_family, model_variant = prelim_family, prelim_variant
         if model_family not in {'v4', 'v5'}:
             model_family, model_variant = prelim_family, prelim_variant
         if model_variant.endswith('-large') and 'large' not in run_label.lower():
@@ -488,16 +557,58 @@ def lora_catalog(settings_path: Path) -> list[dict]:
 
     run_groups.sort(key=lambda entry: entry[0])
     result: list[dict] = []
+    lookup: dict[str, dict] = {}
     for _, cp_items in run_groups:
         for it in cp_items:
             it.pop('_reg_index', None)
             result.append(it)
-    return result
+            lookup.setdefault(it['id'], it)
+            for alias in it.get('aliases', ()):
+                lookup.setdefault(alias, it)
+    return result, lookup
+
+
+def _cached_lora_catalog(settings_path: Path, *, refresh: bool = False) -> tuple[list[dict], dict[str, dict]]:
+    settings = load_settings()
+    resolved_settings = settings_path.resolve()
+    fallback = settings.lora_dir if resolved_settings == settings.lora_settings else settings_path.parent.parent / 'lora_output'
+    root = Path(os.environ.get('IRODORI_LORA_DIR', fallback)).resolve()
+    cache_key = (
+        str(resolved_settings),
+        _safe_mtime_ns(resolved_settings),
+        str(root),
+        _safe_mtime_ns(root),
+        _profile_signature(),
+    )
+    now = time.monotonic()
+    if not refresh:
+        with _CATALOG_CACHE_LOCK:
+            hit = _CATALOG_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < _CATALOG_CACHE_TTL_SECONDS:
+                return hit[1], hit[2]
+    items, lookup = _build_lora_catalog(settings_path)
+    with _CATALOG_CACHE_LOCK:
+        # Keep cache bounded if many temp paths are scanned during tests.
+        if len(_CATALOG_CACHE) > 32:
+            _CATALOG_CACHE.clear()
+        _CATALOG_CACHE[cache_key] = (now, items, lookup)
+    return items, lookup
+
+
+def lora_catalog(settings_path: Path, *, refresh: bool = False) -> list[dict]:
+    items, _ = _cached_lora_catalog(settings_path, refresh=refresh)
+    return [dict(item) for item in items]
 
 
 def find_lora(settings_path, identifier):
-    return next((item for item in lora_catalog(settings_path)
-                 if identifier == item['id'] or identifier in item.get('aliases', [])), None)
+    _, lookup = _cached_lora_catalog(settings_path, refresh=False)
+    found = lookup.get(identifier)
+    if found is not None:
+        return dict(found)
+    # One-shot miss refresh in case a newly trained LoRA was just added to disk.
+    _, refreshed = _cached_lora_catalog(settings_path, refresh=True)
+    found = refreshed.get(identifier)
+    return dict(found) if found is not None else None
 
 
 def inspect_wav(data: bytes) -> dict:

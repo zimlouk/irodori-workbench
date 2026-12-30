@@ -11,6 +11,7 @@ import type {
   JobResultMetadata,
   JobStatus,
   Lora,
+  RuntimeSettingsState,
   ServiceStatus,
 } from './types'
 
@@ -223,7 +224,44 @@ function parseCapabilities(value: unknown): InferenceCapabilities | undefined {
       loading: runtime.loading,
       busy: runtime.busy,
       checkpoint: typeof runtime.checkpoint === 'string' ? runtime.checkpoint : null,
+      empty_cache_interval:
+        typeof runtime.empty_cache_interval === 'number' &&
+        Number.isInteger(runtime.empty_cache_interval) &&
+        runtime.empty_cache_interval >= 0
+          ? runtime.empty_cache_interval
+          : undefined,
     },
+  }
+}
+
+function parseRuntimeSettings(value: unknown): RuntimeSettingsState | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  if (
+    typeof value.empty_cache_interval !== 'number' ||
+    !Number.isInteger(value.empty_cache_interval) ||
+    value.empty_cache_interval < 0 ||
+    typeof value.supports_live_update !== 'boolean' ||
+    typeof value.applied_live !== 'boolean' ||
+    typeof value.launch_mode !== 'string' ||
+    typeof value.message !== 'string'
+  ) {
+    return undefined
+  }
+  const live =
+    typeof value.live_empty_cache_interval === 'number' &&
+    Number.isInteger(value.live_empty_cache_interval) &&
+    value.live_empty_cache_interval >= 0
+      ? value.live_empty_cache_interval
+      : null
+  return {
+    empty_cache_interval: value.empty_cache_interval,
+    live_empty_cache_interval: live,
+    supports_live_update: value.supports_live_update,
+    applied_live: value.applied_live,
+    launch_mode: value.launch_mode,
+    message: value.message,
   }
 }
 
@@ -309,6 +347,7 @@ function parseServiceStatus(value: unknown): ServiceStatus | null {
   }
 
   const baseModels = parseBaseModels(value.base_models)
+  const runtimeSettings = parseRuntimeSettings(value.runtime_settings)
 
   return {
     service: value.service,
@@ -316,6 +355,7 @@ function parseServiceStatus(value: unknown): ServiceStatus | null {
     database: value.database,
     inference,
     base_models: baseModels,
+    runtime_settings: runtimeSettings,
     version: value.version,
   }
 }
@@ -526,8 +566,28 @@ export async function startBaseModel(signal?: AbortSignal): Promise<BaseModelsSt
   return state
 }
 
-export async function fetchLoras(signal?: AbortSignal): Promise<Lora[]> {
-  const payload = await requestJson(API_ROOT + '/loras', { signal })
+export async function updateRuntimeSettings(
+  emptyCacheInterval: number,
+  signal?: AbortSignal,
+): Promise<RuntimeSettingsState> {
+  const payload = await requestJson(API_ROOT + '/runtime-settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ empty_cache_interval: emptyCacheInterval }),
+    signal,
+  })
+  const state = parseRuntimeSettings(payload)
+  if (!state) {
+    throw new ApiError('更新显存缓存清理频率返回的数据格式不正确。')
+  }
+  return state
+}
+
+export async function fetchLoras(
+  signal?: AbortSignal,
+  options?: { refresh?: boolean },
+): Promise<Lora[]> {
+  const suffix = options?.refresh ? '?refresh=1' : ''
+  const payload = await requestJson(API_ROOT + '/loras' + suffix, { signal })
   if (!isRecord(payload) || !Array.isArray(payload.items)) {
     throw new ApiError('模型列表返回的数据格式不正确。')
   }

@@ -1,4 +1,5 @@
 .venv/
+uv.lock
 data/
 __pycache__/
 .pytest_cache/

@@ -32,7 +32,7 @@ class Parameters(BaseModel):
     duration_scale: float | None = Field(default=None, gt=0)
     min_seconds: float | None = Field(default=None, gt=0)
     max_seconds: float | None = Field(default=None, gt=0)
-    t_schedule_mode: Literal['linear', 'sway'] | None = None
+    t_schedule_mode: Literal['linear', 'sway', 'nonuniform'] | None = None
     sway_coeff: float | None = None
     truncation_factor: float | None = Field(default=None, gt=0)
     rescale_k: float | None = Field(default=None, gt=0)
@@ -101,21 +101,42 @@ def normalize_overrides(base: dict, overrides: dict) -> dict:
             for key, value in overrides.items()}
 
 
-def freeze_config(session, asset_dir, lora_settings, config: dict, text: str) -> dict:
+def freeze_config(
+    session,
+    asset_dir,
+    lora_settings,
+    config: dict,
+    text: str,
+    *,
+    lora_cache: dict[str, dict | None] | None = None,
+    asset_cache: dict[str, tuple[str, str]] | None = None,
+) -> dict:
     body = CreateJob.model_validate({**config, "text": text})
     lora = None
     if body.lora_id is not None:
-        from .catalog import find_lora
-        lora = find_lora(lora_settings, body.lora_id)
+        if lora_cache is not None and body.lora_id in lora_cache:
+            lora = lora_cache[body.lora_id]
+        else:
+            from .catalog import find_lora
+            lora = find_lora(lora_settings, body.lora_id)
+            if lora_cache is not None:
+                lora_cache[body.lora_id] = lora
         if not lora or not lora["available"]:
             raise HTTPException(422, "LoRA 不存在或文件已失效")
     paths, hashes = [], []
     for asset_id in body.reference_asset_ids:
-        asset = session.get(Asset, asset_id)
-        if not asset or not (asset_dir / asset.filename).is_file():
-            raise HTTPException(422, f"参考素材不存在：{asset_id}")
-        paths.append(str((asset_dir / asset.filename).resolve()))
-        hashes.append(asset.sha256)
+        if asset_cache is not None and asset_id in asset_cache:
+            path_str, digest = asset_cache[asset_id]
+        else:
+            asset = session.get(Asset, asset_id)
+            if not asset or not (asset_dir / asset.filename).is_file():
+                raise HTTPException(422, f"参考素材不存在：{asset_id}")
+            path_str = str((asset_dir / asset.filename).resolve())
+            digest = asset.sha256
+            if asset_cache is not None:
+                asset_cache[asset_id] = (path_str, digest)
+        paths.append(path_str)
+        hashes.append(digest)
     return {**config_dict(body), "lora_path": lora["path"] if lora else None,
             "lora_family": lora.get("model_family") if lora else None,
             "lora_variant": lora.get("model_variant") if lora else None,

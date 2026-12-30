@@ -3,10 +3,10 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  min-height: 330px;
+  min-height: 310px;
   /* The full-text measuring mirror must not enlarge the page's scroll area. */
   overflow: clip;
-  border-radius: 12px;
+  border-radius: 10px;
   --script-gutter-width: 66px;
 }
 
@@ -27,11 +27,9 @@
   z-index: 2;
   width: var(--script-gutter-width);
   overflow: hidden;
-  border-right: 1px solid var(--batch-line-soft);
-  border-radius: 11px 0 0 11px;
-  background:
-    linear-gradient(90deg, rgba(8, 10, 8, 0.96), rgba(8, 10, 8, 0.74)),
-    rgba(8, 10, 8, 0.8);
+  border-right: 1px solid rgba(54, 60, 48, 0.55);
+  border-radius: 10px 0 0 10px;
+  background: rgba(10, 12, 10, 0.72);
   pointer-events: none;
 }
 
@@ -55,7 +53,7 @@
   border: 0;
   border-left: 2px solid transparent;
   border-radius: 3px;
-  color: var(--batch-faint);
+  color: #a6aba0;
   background: transparent;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.7rem;
@@ -82,6 +80,16 @@
   .script-editor-marker:focus-visible {
   outline: 2px solid rgba(231, 176, 140, 0.55);
   outline-offset: -2px;
+}
+
+.batch-workbench
+  .batch-text-pane
+  .script-editor
+  .script-editor-marker.is-active {
+  border-left-color: var(--batch-accent);
+  color: #fce2ce;
+  background: rgba(231, 176, 140, 0.14);
+  font-weight: 640;
 }
 
 .batch-workbench

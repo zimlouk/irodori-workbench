@@ -71,24 +71,31 @@
 .batch-workbench .batch-rule-values {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
+  gap: 6px 14px;
 }
 
 .batch-workbench .batch-rule-values > div {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid rgba(54, 60, 48, 0.7);
+  border-radius: 7px;
+  background: rgba(8, 10, 8, 0.32);
 }
 
 .batch-workbench .batch-rule-values dt {
-  color: var(--batch-faint);
+  color: var(--batch-muted);
+  white-space: nowrap;
 }
 
 .batch-workbench .batch-rule-values dd {
   min-width: 0;
+  margin: 0;
   color: var(--text, #f2f0e9);
+  font-weight: 560;
   text-align: right;
 }
 
@@ -130,11 +137,20 @@
 }
 
 .batch-workbench .batch-voice-controls {
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid rgba(231, 176, 140, 0.22);
-  border-radius: 9px;
-  background: rgba(231, 176, 140, 0.04);
+  display: flex;
+  align-items: center;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.batch-workbench .batch-processing-details-body {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
 }
 
 .batch-workbench .batch-emotion-panel {

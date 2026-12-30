@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
 import { countCharacters } from './model'
 import './editor-details.css'
@@ -24,6 +24,8 @@ interface ScriptEditorProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onChange: (value: string) => void
   onSentenceFocus?: (index: number | null) => void
+  activeSentenceIndex?: number | null
+  locateRequest?: { line: number; token: number } | null
   limit: number
   placeholder?: string
 }
@@ -62,6 +64,8 @@ export function ScriptEditor({
   textareaRef,
   onChange,
   onSentenceFocus,
+  activeSentenceIndex = null,
+  locateRequest = null,
   limit,
   placeholder,
 }: ScriptEditorProps) {
@@ -71,6 +75,9 @@ export function ScriptEditor({
   const [markers, setMarkers] = useState<LineMarker[]>([])
   const [metrics, setMetrics] = useState<EditorMetrics>(INITIAL_METRICS)
   const [gutterWidth, setGutterWidth] = useState(66)
+  const measureTimerRef = useRef<number>(0)
+  const measureRafRef = useRef<number>(0)
+  const measuredOnceRef = useRef(false)
 
   const measure = useCallback(() => {
     const textarea = textareaRef.current
@@ -196,9 +203,41 @@ export function ScriptEditor({
     track.style.transform = 'translateY(' + String(-textarea.scrollTop) + 'px)'
   }, [textareaRef])
 
-  useLayoutEffect(() => {
-    measure()
-  }, [measure])
+  // Avoid synchronous forced layout reflow on every single keystroke for long texts.
+  useEffect(() => {
+    if (!measuredOnceRef.current) {
+      measuredOnceRef.current = true
+      measure()
+      return
+    }
+    if (measureTimerRef.current) window.clearTimeout(measureTimerRef.current)
+    if (measureRafRef.current) window.cancelAnimationFrame(measureRafRef.current)
+    const delay = value.length > 3000 ? 110 : 0
+    if (delay > 0) {
+      measureTimerRef.current = window.setTimeout(() => {
+        measureTimerRef.current = 0
+        measureRafRef.current = window.requestAnimationFrame(() => {
+          measureRafRef.current = 0
+          measure()
+        })
+      }, delay)
+    } else {
+      measureRafRef.current = window.requestAnimationFrame(() => {
+        measureRafRef.current = 0
+        measure()
+      })
+    }
+    return () => {
+      if (measureTimerRef.current) {
+        window.clearTimeout(measureTimerRef.current)
+        measureTimerRef.current = 0
+      }
+      if (measureRafRef.current) {
+        window.cancelAnimationFrame(measureRafRef.current)
+        measureRafRef.current = 0
+      }
+    }
+  }, [measure, value.length])
 
   useLayoutEffect(() => {
     syncScroll()
@@ -264,18 +303,21 @@ export function ScriptEditor({
       const marker = markers.find((item) => item.lineIndex === lineIndex)
       if (marker) {
         const top = metrics.borderTop + metrics.paddingTop + marker.top
-        const bottom = top + metrics.lineHeight
-        if (top < textarea.scrollTop) {
-          textarea.scrollTop = Math.max(0, top - metrics.lineHeight)
-        } else if (bottom > textarea.scrollTop + textarea.clientHeight) {
-          textarea.scrollTop =
-            bottom - textarea.clientHeight + metrics.lineHeight
-        }
+        const centerOffset = Math.max(0, (textarea.clientHeight - metrics.lineHeight) / 2)
+        textarea.scrollTop = Math.max(0, top - centerOffset)
+      } else {
+        const approxTop = lineIndex * metrics.lineHeight
+        textarea.scrollTop = Math.max(0, approxTop - textarea.clientHeight / 3)
       }
       window.requestAnimationFrame(syncScroll)
     },
     [markers, metrics, reportCursor, syncScroll, textareaRef, value],
   )
+
+  useEffect(() => {
+    if (!locateRequest) return
+    locateLine(locateRequest.line)
+  }, [locateRequest?.token])
 
   return (
     <div
@@ -304,6 +346,9 @@ export function ScriptEditor({
         <div className="script-editor-track" ref={trackRef}>
           {markers.map((marker) => {
             const overLimit = limit > 0 && marker.characters > limit
+            const isActive =
+              activeSentenceIndex !== null &&
+              marker.sentence - 1 === activeSentenceIndex
             const description =
               '第 ' +
               String(marker.sentence) +
@@ -315,7 +360,9 @@ export function ScriptEditor({
               <button
                 key={marker.lineIndex}
                 className={
-                  'script-editor-marker' + (overLimit ? ' over-limit' : '')
+                  'script-editor-marker' +
+                  (overLimit ? ' over-limit' : '') +
+                  (isActive ? ' is-active' : '')
                 }
                 type="button"
                 style={{

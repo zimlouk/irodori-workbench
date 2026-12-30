@@ -7,7 +7,7 @@ import {
   cancelBatch,
   createBatch,
   fetchBatch,
-  fetchBatches,
+  fetchBatchesPage,
   fetchPreferences,
   generateBatch,
   openBatchOutput,
@@ -55,6 +55,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(0)
+  const [savingCount, setSavingCount] = useState(0)
   const [notice, setNoticeState] = useState<WorkbenchNotice | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [revisionConflict, setRevisionConflict] = useState<string | null>(null)
@@ -79,6 +80,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
   const defaultsRef = useRef<PreferencesDefaults | null>(null)
   const noticeTimerRef = useRef<number | undefined>(undefined)
   const cacheRef = useRef<Record<string, CachedDraft>>({})
+  const last422VersionRef = useRef<{ left: number; right: number; settings: number; message: string } | null>(null)
 
   function commit(updater: (current: WorkbenchState) => WorkbenchState): void {
     const next = updater(stateRef.current)
@@ -144,6 +146,15 @@ export function useBatchWorkbench(): BatchWorkbenchController {
     }
   }
 
+  async function withSaving<T>(task: () => Promise<T>): Promise<T> {
+    if (mountedRef.current) setSavingCount((value) => value + 1)
+    try {
+      return await task()
+    } finally {
+      if (mountedRef.current) setSavingCount((value) => Math.max(0, value - 1))
+    }
+  }
+
   function fail(error: unknown, context: string): void {
     if (isAbortError(error)) return
     if (error instanceof ApiError && error.status === 409) {
@@ -151,10 +162,18 @@ export function useBatchWorkbench(): BatchWorkbenchController {
       setSavePaused(true)
       setRevisionConflict(
         context +
-          '遇到版本冲突（409）。本地草稿与未保存设置均已保留，没有自动重试。请重新读取服务器后再继续。',
+          '遇到版本冲突：内容已在其他位置更新。本地草稿与未保存设置均已保留，请重新读取服务器后再继续。',
       )
-      showNotice(context + '失败：版本冲突（409），本地草稿已保留。', 'error')
+      showNotice(context + '失败：内容版本冲突，本地草稿已保留。', 'error')
       return
+    }
+    if (error instanceof ApiError && error.status === 422) {
+      last422VersionRef.current = {
+        left: leftVersionRef.current,
+        right: rightVersionRef.current,
+        settings: settingsVersionRef.current,
+        message: error.message,
+      }
     }
     showNotice(context + '失败：' + errorMessage(error), 'error')
   }
@@ -426,8 +445,39 @@ export function useBatchWorkbench(): BatchWorkbenchController {
     if (pending.leftDirty || pending.rightDirty || Object.values(pending.overridesDirty).some(Boolean)) throw new ApiError('草稿仍在保存，请稍后重试。')
   }
 
+  async function rawFlushSoft(): Promise<string | null> {
+    const failed = last422VersionRef.current
+    if (
+      failed &&
+      failed.left === leftVersionRef.current &&
+      failed.right === rightVersionRef.current &&
+      failed.settings === settingsVersionRef.current &&
+      hasDirtyDraft(stateRef.current)
+    ) {
+      persistCache()
+      last422VersionRef.current = null
+      return failed.message
+    }
+    try {
+      await rawFlush()
+      last422VersionRef.current = null
+      return null
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422) {
+        persistCache()
+        last422VersionRef.current = null
+        return error.message
+      }
+      throw error
+    }
+  }
+
   async function runWrite<T>(task: () => Promise<T>): Promise<T> {
     return enqueue(() => withBusy(task))
+  }
+
+  async function runAutosave<T>(task: () => Promise<T>): Promise<T> {
+    return enqueue(() => withSaving(task))
   }
 
   useEffect(() => {
@@ -505,7 +555,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
   useEffect(() => {
     if (!state.leftDirty || loading || savePaused) return
     const timer = window.setTimeout(() => {
-      void runWrite(rawSaveSource).catch((error) => fail(error, '自动保存原文'))
+      void runAutosave(rawSaveSource).catch((error) => fail(error, '自动保存原文'))
     }, 500)
     return () => window.clearTimeout(timer)
   }, [state.leftText, state.leftDirty, loading, savePaused, state.batch?.id])
@@ -513,7 +563,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
   useEffect(() => {
     if (!state.rightDirty || loading || savePaused) return
     const timer = window.setTimeout(() => {
-      void runWrite(rawSaveScript).catch((error) => fail(error, '自动保存配音正文'))
+      void runAutosave(rawSaveScript).catch((error) => fail(error, '自动保存配音正文'))
     }, 500)
     return () => window.clearTimeout(timer)
   }, [state.rightText, state.rightDirty, loading, savePaused, state.batch?.id])
@@ -521,7 +571,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
   useEffect(() => {
     if (!state.settingsDirty || loading || savePaused) return
     const timer = window.setTimeout(() => {
-      void runWrite(rawSaveSettings).catch((error) => fail(error, '保存整批设置'))
+      void runAutosave(rawSaveSettings).catch((error) => fail(error, '保存整批设置'))
     }, 500)
     return () => window.clearTimeout(timer)
   }, [
@@ -539,7 +589,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
       return
     }
     const timer = window.setTimeout(() => {
-      void runWrite(rawSaveOverrides).catch((error) => fail(error, '保存单句设置'))
+      void runAutosave(rawSaveOverrides).catch((error) => fail(error, '保存单句设置'))
     }, 500)
     return () => window.clearTimeout(timer)
   }, [state.overrides, state.overridesDirty, loading, savePaused, state.batch?.id])
@@ -553,14 +603,18 @@ export function useBatchWorkbench(): BatchWorkbenchController {
 
     async function poll(): Promise<void> {
       try {
-        const items = await fetchBatches()
+        const page = await fetchBatchesPage({
+          limit: 5,
+          originNot: 'workbench',
+          includeSource: false,
+        })
         if (!active || !stateRef.current.follow) return
-        const latest = items.find((item) => isExternalOrigin(item.origin))
+        const latest = page.items.find((item) => isExternalOrigin(item.origin))
         if (latest && latest.id !== batchIdRef.current) {
           await enqueue(() =>
             withBusy(async () => {
               if (!stateRef.current.follow || savePausedRef.current) return
-              await rawFlush()
+              await rawFlushSoft()
               const server = await fetchBatch(latest.id)
               if (!stateRef.current.follow) return
               loadBatchState(server)
@@ -620,11 +674,16 @@ export function useBatchWorkbench(): BatchWorkbenchController {
     }))
   }
 
-  function updateProcessing(processing: Processing): void {
+  function updateProcessing(
+    processing: Processing | ((current: Processing) => Processing),
+  ): void {
     settingsVersionRef.current += 1
     commit((value) => ({
       ...value,
-      processing,
+      processing:
+        typeof processing === 'function'
+          ? processing(value.processing)
+          : processing,
       settingsDirty: true,
       follow: false,
     }))
@@ -806,8 +865,9 @@ export function useBatchWorkbench(): BatchWorkbenchController {
       return false
     }
     try {
+      let skippedDraftError: string | null = null
       const switched = await runWrite(async () => {
-        await rawFlush()
+        skippedDraftError = await rawFlushSoft()
         const versions = versionSnapshot()
         const current = stateRef.current
         const created = await createBatch({
@@ -833,12 +893,22 @@ export function useBatchWorkbench(): BatchWorkbenchController {
         return true
       })
       if (!switched) return false
-      showNotice(
-        source.trim()
-          ? '已从剪贴板新建一批，上一批继续在队列中。'
-          : '已新建空批次，可以开始输入。',
-        'success',
-      )
+      if (skippedDraftError) {
+        showNotice(
+          (source.trim() ? '已从剪贴板新建一批' : '已新建空批次') +
+            '（上一批草稿因「' +
+            skippedDraftError +
+            '」未能保存）。',
+          'warning',
+        )
+      } else {
+        showNotice(
+          source.trim()
+            ? '已从剪贴板新建一批，上一批继续在队列中。'
+            : '已新建空批次，可以开始输入。',
+          'success',
+        )
+      }
       return true
     } catch (error) {
       fail(error, '新建批次')
@@ -853,8 +923,9 @@ export function useBatchWorkbench(): BatchWorkbenchController {
       return false
     }
     try {
+      let skippedDraftError: string | null = null
       const switched = await runWrite(async () => {
-        await rawFlush()
+        skippedDraftError = await rawFlushSoft()
         const versions = versionSnapshot()
         const server = await fetchBatch(id)
         if (versionsChanged(versions)) {
@@ -879,7 +950,12 @@ export function useBatchWorkbench(): BatchWorkbenchController {
         return true
       })
       if (!switched) return false
-      showNotice('已恢复到编辑区，历史批次保持原样。', 'success')
+      showNotice(
+        skippedDraftError
+          ? '已切换到选定批次（上一批草稿因校验未通过已保留在本地缓存）。'
+          : '已恢复到编辑区，历史批次保持原样。',
+        skippedDraftError ? 'warning' : 'success',
+      )
       return true
     } catch (error) {
       fail(error, '恢复批次')
@@ -928,10 +1004,14 @@ export function useBatchWorkbench(): BatchWorkbenchController {
     }
     try {
       const enabled = await runWrite(async () => {
-        await rawFlush()
+        await rawFlushSoft()
         const versions = versionSnapshot()
-        const items = await fetchBatches()
-        const latest = items.find((item) => isExternalOrigin(item.origin))
+        const page = await fetchBatchesPage({
+          limit: 5,
+          originNot: 'workbench',
+          includeSource: false,
+        })
+        const latest = page.items.find((item) => isExternalOrigin(item.origin))
         if (versionsChanged(versions)) {
           showNotice(
             '开启跟随期间检测到新的编辑，已保留当前草稿并保持跟随关闭。',
@@ -1011,6 +1091,7 @@ export function useBatchWorkbench(): BatchWorkbenchController {
     loading,
     loadError,
     busy,
+    saving: savingCount > 0,
     notice,
     syncError,
     revisionConflict,

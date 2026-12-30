@@ -470,6 +470,7 @@ function P2Workbench() {
       <main role="tabpanel" aria-label="素材管理" hidden={tab !== 'assets'}>
           <AssetPanel
             assets={assets}
+            loras={loras}
             loading={assetsLoading}
             error={assetsError}
             onRefresh={() => setAssetsVersion((value) => value + 1)}

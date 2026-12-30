@@ -83,6 +83,7 @@ class ManagedInferenceSupervisor:
         self._switching: bool = False
         self._switch_error: str | None = None
         self._thread: threading.Thread | None = None
+        self._empty_cache_interval: int = 10
 
     @property
     def switching(self) -> bool:
@@ -93,6 +94,15 @@ class ManagedInferenceSupervisor:
     def active_id(self) -> str | None:
         with self._lock:
             return self._active_id
+
+    @property
+    def empty_cache_interval(self) -> int:
+        with self._lock:
+            return self._empty_cache_interval
+
+    def set_empty_cache_interval(self, value: int) -> None:
+        with self._lock:
+            self._empty_cache_interval = int(value)
 
     def set_initial_model(self, model_id: str | None) -> None:
         with self._lock:
@@ -224,8 +234,11 @@ class ManagedInferenceSupervisor:
         for key in list(server_env):
             if any(key.startswith(prefix) for prefix in _V5_LEAK_PREFIXES):
                 server_env.pop(key, None)
+        with self._lock:
+            empty_cache_interval = self._empty_cache_interval
         server_env["IRODORI_MAX_CONCURRENT_SYNTHESIS"] = "1"
         server_env["IRODORI_PRELOAD"] = "false"
+        server_env["IRODORI_EMPTY_CACHE_INTERVAL"] = str(empty_cache_interval)
         server_env["PYTHONUNBUFFERED"] = "1"
         server_env["PYTHONIOENCODING"] = "utf-8"
         script = self.settings.root / "scripts/run_inference.py"

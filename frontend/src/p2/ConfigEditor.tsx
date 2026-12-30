@@ -1,5 +1,10 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { LoraPicker } from '../LoraPicker'
+import {
+  appendUniqueIds,
+  groupAssets,
+  sameIdSequence,
+} from '../voice-organization'
 import type { Asset, BaseModelFamily, Lora } from '../types'
 import type {
   P2Config,
@@ -25,6 +30,9 @@ interface ReferenceEditorProps {
   ids: string[]
   onChange: (ids: string[]) => void
   assets: Asset[]
+  loras?: Lora[]
+  selectedLoraId?: string | null
+  activeFamily?: BaseModelFamily
   idPrefix: string
   disabled?: boolean
 }
@@ -33,13 +41,42 @@ function ReferenceEditor({
   ids,
   onChange,
   assets,
+  loras = [],
+  selectedLoraId = null,
+  activeFamily = 'v4',
   idPrefix,
   disabled = false,
 }: ReferenceEditorProps) {
   const [pickId, setPickId] = useState('')
+  const [pickGroupKey, setPickGroupKey] = useState('')
   const [previewId, setPreviewId] = useState<string | null>(null)
   const allKnown = assets.length > 0
   const selectId = fieldId(idPrefix, 'reference-pick')
+  const groupSelectId = fieldId(idPrefix, 'reference-group-pick')
+
+  const assetGroups = useMemo(
+    () => groupAssets(assets, loras, { selectedLoraId }),
+    [assets, loras, selectedLoraId],
+  )
+  const recommendedGroups = useMemo(
+    () => assetGroups.filter((group) => group.recommended),
+    [assetGroups],
+  )
+  const multiClipGroups = useMemo(
+    () => assetGroups.filter((group) => group.assets.length >= 2),
+    [assetGroups],
+  )
+
+  const selectedDuration = useMemo(() => {
+    let total = 0
+    for (const id of ids) {
+      const asset = assets.find((item) => item.id === id)
+      if (asset && Number.isFinite(asset.duration_seconds)) {
+        total += asset.duration_seconds
+      }
+    }
+    return total
+  }, [ids, assets])
 
   function move(index: number, direction: -1 | 1) {
     const target = index + direction
@@ -61,14 +98,96 @@ function ReferenceEditor({
     setPickId('')
   }
 
+  function applyGroup(groupKey: string, mode: 'replace' | 'append') {
+    const group = assetGroups.find((item) => item.key === groupKey)
+    if (!group) return
+    const groupIds = group.assets.map((item) => item.id)
+    if (mode === 'replace') {
+      onChange(groupIds)
+    } else {
+      onChange(appendUniqueIds(ids, groupIds))
+    }
+    setPickGroupKey('')
+  }
+
   const preview = previewId
     ? assets.find((asset) => asset.id === previewId) ?? null
     : null
 
   return (
     <div className="p2-reference-editor">
+      {recommendedGroups.length > 0 ? (
+        <div className="p2-ref-recommend" role="region" aria-label="匹配当前角色的参考组">
+          <span className="p2-ref-recommend-label">
+            当前角色（{recommendedGroups[0].characterLabel}）参考组：
+          </span>
+          <div className="p2-ref-recommend-chips">
+            {recommendedGroups.map((group) => {
+              const groupIds = group.assets.map((item) => item.id)
+              const active = sameIdSequence(ids, groupIds)
+              const prefix = active ? '✓ 已挂载 ' : ids.length > 0 ? '切换为 ' : '+ 挂载 '
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  className={
+                    'quiet-button p2-ref-chip' + (active ? ' is-active' : ' accent')
+                  }
+                  disabled={disabled || active}
+                  onClick={() => onChange(groupIds)}
+                  title={'将参考列表设为：' + group.assets.map((a) => a.name).join(' → ')}
+                >
+                  {prefix}
+                  {group.label}（{String(group.assets.length)} 条 ·{' '}
+                  {group.totalDurationSeconds.toFixed(1)}s）
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {multiClipGroups.length > 0 ? (
+        <div className="p2-reference-picker">
+          <label htmlFor={groupSelectId}>整组挂载参考</label>
+          <div className="p2-inline-row">
+            <select
+              id={groupSelectId}
+              value={pickGroupKey}
+              onChange={(event) => setPickGroupKey(event.target.value)}
+              disabled={disabled}
+            >
+              <option value="">选择一个参考组（一次加入全部片段）</option>
+              {multiClipGroups.map((group) => (
+                <option key={group.key} value={group.key}>
+                  {group.recommended ? '★ ' : ''}
+                  {group.label}（{String(group.assets.length)} 条 ·{' '}
+                  {group.totalDurationSeconds.toFixed(1)}s）
+                </option>
+              ))}
+            </select>
+            <button
+              className="quiet-button accent"
+              type="button"
+              onClick={() => applyGroup(pickGroupKey, 'replace')}
+              disabled={disabled || !pickGroupKey}
+            >
+              替换为整组
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => applyGroup(pickGroupKey, 'append')}
+              disabled={disabled || !pickGroupKey}
+            >
+              追加整组
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="p2-reference-picker">
-        <label htmlFor={selectId}>选择参考素材</label>
+        <label htmlFor={selectId}>单条选择参考素材</label>
         <div className="p2-inline-row">
           <select
             id={selectId}
@@ -79,15 +198,33 @@ function ReferenceEditor({
             <option value="">
               {allKnown ? '选择一个素材' : '暂无素材，请先上传'}
             </option>
-            {assets.map((asset) => (
-              <option
-                key={asset.id}
-                value={asset.id}
-                disabled={ids.includes(asset.id)}
+            {assetGroups.map((group) => (
+              <optgroup
+                key={group.key}
+                label={
+                  (group.recommended ? '★ 当前角色 · ' : '') +
+                  group.label +
+                  '（' +
+                  String(group.assets.length) +
+                  ' 条 · ' +
+                  group.totalDurationSeconds.toFixed(1) +
+                  's）'
+                }
               >
-                {asset.name}
-                {ids.includes(asset.id) ? '（已加入）' : ''}
-              </option>
+                {group.assets.map((asset) => (
+                  <option
+                    key={asset.id}
+                    value={asset.id}
+                    disabled={ids.includes(asset.id)}
+                  >
+                    {asset.name}
+                    {Number.isFinite(asset.duration_seconds)
+                      ? ' (' + asset.duration_seconds.toFixed(1) + 's)'
+                      : ''}
+                    {ids.includes(asset.id) ? '（已加入）' : ''}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <button
@@ -111,6 +248,16 @@ function ReferenceEditor({
 
       <p className="p2-hint">
         参考按列表顺序传入。空列表表示不使用参考（清空该字段）。
+        {ids.length > 0 ? (
+          <>
+            {' '}
+            当前已选 <strong>{String(ids.length)}</strong> 条 · 共{' '}
+            <strong>{selectedDuration.toFixed(2)} 秒</strong>
+            {activeFamily === 'v5' && selectedDuration > 30 ? (
+              <span className="p2-ref-warn">（超过 v5 默认 30 秒参考上限，超出部分会被截断）</span>
+            ) : null}
+          </>
+        ) : null}
       </p>
 
       {ids.length === 0 ? (
@@ -390,6 +537,9 @@ export function ConfigEditor({
           ids={value.reference_asset_ids}
           onChange={(ids) => patch({ reference_asset_ids: ids })}
           assets={assets}
+          loras={loras}
+          selectedLoraId={value.lora_id}
+          activeFamily={activeFamily}
           idPrefix={idPrefix}
           disabled={disabled}
         />
@@ -561,6 +711,9 @@ export function OverridesEditor({
             ids={overrides.reference_asset_ids ?? []}
             onChange={(refs) => setField('reference_asset_ids', refs)}
             assets={assets}
+            loras={loras}
+            selectedLoraId={effective.lora_id}
+            activeFamily={activeFamily}
             idPrefix={fieldId(idPrefix, 'ov-ref')}
             disabled={disabled}
           />

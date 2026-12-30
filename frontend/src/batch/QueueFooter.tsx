@@ -52,23 +52,23 @@ export function QueueFooter({
   const current = queue.find((item) => item.status === 'running') ?? queue[0]
 
   return (
-    <aside className="batch-queue" aria-label="生成队列">
+    <aside className={'batch-queue' + (open ? ' is-open' : '') + (running + pending > 0 ? ' is-active' : '')} aria-label="生成队列">
       <div className="batch-queue-bar">
         <div className="batch-queue-summary">
-          <span className="batch-queue-dot" aria-hidden="true" />
+          <span className={'batch-queue-dot' + (running > 0 ? ' is-busy' : '')} aria-hidden="true" />
           <strong>队列</strong>
           <span>
             {queueLoading
               ? '读取中'
-              : String(running) + ' 句生成中 · ' + String(pending) + ' 句排队'}
+              : running + pending === 0
+                ? '空闲'
+                : String(running) + ' 生成中 · ' + String(pending) + ' 排队'}
           </span>
           {current ? (
             <span className="batch-queue-current" title={current.text}>
-              {queueStatusLabel(current.status)}：{current.text.slice(0, 42)}
+              {queueStatusLabel(current.status)}：{current.text.slice(0, 36)}
             </span>
-          ) : (
-            <span className="batch-queue-current">当前没有等待或进行中的任务</span>
-          )}
+          ) : null}
         </div>
         <div className="batch-queue-actions">
           <button className="quiet-button" type="button" onClick={onRefresh}>
@@ -80,7 +80,7 @@ export function QueueFooter({
             aria-expanded={open}
             onClick={() => setOpen((value) => !value)}
           >
-            {open ? '收起' : '展开队列'}
+            {open ? '收起' : '队列'}
           </button>
         </div>
       </div>

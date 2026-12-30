@@ -455,12 +455,34 @@ function parsePreferences(value: unknown): Preferences | null {
   }
 }
 
-export async function fetchBatches(
-  search = '',
+export interface BatchSummaryPage {
+  items: BatchSummary[]
+  total: number
+  hasMore: boolean
+}
+
+export interface FetchBatchesOptions {
+  search?: string
+  limit?: number
+  offset?: number
+  originNot?: string
+  includeSource?: boolean
+}
+
+export async function fetchBatchesPage(
+  options: FetchBatchesOptions = {},
   signal?: AbortSignal,
-): Promise<BatchSummary[]> {
+): Promise<BatchSummaryPage> {
   const query = new URLSearchParams()
-  if (search.trim()) query.set('search', search.trim())
+  if (options.search?.trim()) query.set('search', options.search.trim())
+  if (typeof options.limit === 'number' && options.limit > 0) {
+    query.set('limit', String(options.limit))
+  }
+  if (typeof options.offset === 'number' && options.offset > 0) {
+    query.set('offset', String(options.offset))
+  }
+  if (options.originNot) query.set('origin_not', options.originNot)
+  if (options.includeSource === false) query.set('include_source', 'false')
   const suffix = query.size > 0 ? '?' + query.toString() : ''
   const payload = await requestJson(API_ROOT + '/batches' + suffix, { signal })
   if (!isRecord(payload) || !Array.isArray(payload.items)) {
@@ -470,7 +492,21 @@ export async function fetchBatches(
   if (items.some((item) => item === null)) {
     throw new ApiError('批次列表中含有无法识别的数据。')
   }
-  return items as BatchSummary[]
+  const parsedItems = items as BatchSummary[]
+  const total = typeof payload.total === 'number' ? payload.total : parsedItems.length
+  const hasMore =
+    typeof payload.has_more === 'boolean'
+      ? payload.has_more
+      : (options.offset ?? 0) + parsedItems.length < total
+  return { items: parsedItems, total, hasMore }
+}
+
+export async function fetchBatches(
+  search = '',
+  signal?: AbortSignal,
+): Promise<BatchSummary[]> {
+  const page = await fetchBatchesPage({ search }, signal)
+  return page.items
 }
 
 export async function fetchBatch(id: string, signal?: AbortSignal): Promise<Batch> {

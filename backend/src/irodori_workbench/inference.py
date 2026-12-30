@@ -36,6 +36,10 @@ class InferenceUncertain(RuntimeError):
     """Transport ended without proving that the GPU request ended; never auto retry."""
 
 
+class RuntimeUpdateUnsupported(RuntimeError):
+    """Inference server does not implement runtime hot-update endpoints."""
+
+
 class IrodoriInferenceAdapter:
     kind = "irodori"
 
@@ -63,6 +67,24 @@ class IrodoriInferenceAdapter:
             return {"available": True, "kind": self.kind, "capabilities": self.capabilities()}
         except Exception as exc:
             return {"available": False, "kind": self.kind, "error": str(exc)}
+
+    def update_runtime(self, *, empty_cache_interval: int) -> dict:
+        response = self.client.patch(
+            "/v1/irodori/runtime",
+            json={"empty_cache_interval": empty_cache_interval},
+            timeout=5,
+        )
+        if response.status_code in {404, 405, 501}:
+            raise RuntimeUpdateUnsupported(
+                f"推理服务不支持运行时热更新接口 (HTTP {response.status_code})"
+            )
+        if response.is_error:
+            try:
+                error = response.json()
+            except ValueError:
+                error = response.text[:500]
+            raise RuntimeError(f"推理服务更新运行参数失败 ({response.status_code}): {error}")
+        return response.json()
 
     def synthesize(self, output: Path, config: dict) -> dict:
         capabilities = self.capabilities()

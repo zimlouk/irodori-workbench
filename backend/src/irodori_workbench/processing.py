@@ -57,9 +57,15 @@ def split_text(text, limit):
 
 def prepare(source: str, options: dict):
     opt = Processing.model_validate(options)
+    if "\x00" in source:
+        source = source.replace("\x00", "")
     if opt.mode == "passthrough":
         # Preserve caller text, including internal newlines; no dictionary or normalization.
-        return ([source] if source.strip() else []), []
+        if not source.strip():
+            return [], []
+        if len(source) > 4096:
+            raise ValueError("原样直通单次最多4096字，长文请改用「一行一个音频」或「文章提取」自动拆分")
+        return [source], []
     warnings, entries = [], []
     if opt.mode == "lines":
         pos = 0

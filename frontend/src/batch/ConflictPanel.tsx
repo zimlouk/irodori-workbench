@@ -23,14 +23,14 @@ export function ConflictPanel({
   if (conflicts.length === 0) return null
 
   return (
-    <section className="batch-conflicts" aria-labelledby="batch-conflicts-title">
+    <section id="batch-conflicts" className="batch-conflicts" aria-labelledby="batch-conflicts-title" role="region">
       <div className="batch-section-head">
-        <div>
-          <p className="batch-kicker">需要确认</p>
-          <h2 id="batch-conflicts-title">原文更新有 {conflicts.length} 处待确认</h2>
+        <div className="batch-conflicts-title-row">
+          <span className="batch-conflict-pill">待确认</span>
+          <h2 id="batch-conflicts-title">原文更新与手工校对有 {conflicts.length} 处冲突</h2>
         </div>
         <p className="batch-section-note">
-          手工校对不会被静默覆盖。冲突未解决时，生成仍采用右侧当前正文。
+          手工校对不会被静默覆盖。未解决前，生成仍按右侧正文执行。
         </p>
       </div>
 

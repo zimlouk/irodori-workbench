@@ -8,6 +8,7 @@ import {
   isAbortError,
   selectBaseModel,
   startBaseModel,
+  updateRuntimeSettings,
 } from './api'
 import type { Asset, BaseModelFamily, Lora, ServiceStatus } from './types'
 import { formatVariantLabel, isLoraCompatible } from './lora-label'
@@ -67,6 +68,7 @@ export default function BatchWorkbench() {
   const rightRef = useRef<HTMLTextAreaElement | null>(null)
   const [recentOpen, setRecentOpen] = useState(false)
   const [sentenceIndex, setSentenceIndex] = useState<number | null>(null)
+  const [locateRequest, setLocateRequest] = useState<{ line: number; token: number } | null>(null)
   const preview = useBatchPreview(state.batch, recentOpen)
   const [savedRules,setSavedRules] = useState<SavedReplacementRules|null>(null)
   const savedRulesRef = useRef(savedRules)
@@ -103,11 +105,14 @@ export default function BatchWorkbench() {
   const [statusError, setStatusError] = useState<string | null>(null)
   const [statusVersion, setStatusVersion] = useState(0)
   const [switchingBaseModel, setSwitchingBaseModel] = useState(false)
+  const [updatingEmptyCache, setUpdatingEmptyCache] = useState(false)
+  const [emptyCacheError, setEmptyCacheError] = useState<string | null>(null)
   const nextSwitchingRef = useRef(false)
 
   const [loras, setLoras] = useState<Lora[]>([])
   const [lorasError, setLorasError] = useState<string | null>(null)
   const [lorasVersion, setLorasVersion] = useState(0)
+  const lorasForceRefreshRef = useRef(false)
 
   const [assets, setAssets] = useState<Asset[]>([])
   const [assetsLoading, setAssetsLoading] = useState(true)
@@ -159,7 +164,9 @@ export default function BatchWorkbench() {
   useEffect(() => {
     const controller = new AbortController()
     let active = true
-    void fetchLoras(controller.signal)
+    const forceRefresh = lorasForceRefreshRef.current
+    lorasForceRefreshRef.current = false
+    void fetchLoras(controller.signal, { refresh: forceRefresh })
       .then((items) => {
         if (!active) return
         setLoras(items)
@@ -221,6 +228,17 @@ export default function BatchWorkbench() {
   nextSwitchingRef.current = status?.base_models?.switching === true
 
   const baseModels = status?.base_models ?? null
+  const runtimeSettings = status?.runtime_settings ?? null
+  const emptyCacheInterval = runtimeSettings?.empty_cache_interval ?? 10
+  const emptyCacheOptions = [
+    { value: 1, label: '每次释放（1）' },
+    { value: 2, label: '每 2 次释放（2）' },
+    { value: 10, label: '每 10 次释放（默认）' },
+    { value: 0, label: '不自动释放（0）' },
+  ]
+  const hasCustomEmptyCache = !emptyCacheOptions.some(
+    (option) => option.value === emptyCacheInterval,
+  )
   const activeFamily: BaseModelFamily =
     baseModels?.active_family ?? status?.inference.capabilities?.model_family ?? 'v4'
   const activeVariant: string =
@@ -277,16 +295,8 @@ export default function BatchWorkbench() {
       core.setNotice('当前正文里没有找到这一句，可能还没有保存。', 'warning')
       return
     }
-    const lines = state.rightText.split('\n')
-    let start = 0
-    for (let index = 0; index < line; index += 1) {
-      start += lines[index].length + 1
-    }
-    const end = start + lines[line].length
-    const textarea = rightRef.current
-    textarea.focus()
-    textarea.setSelectionRange(start, end)
-    setSentenceIndex(state.rightText.slice(0, start).split('\n').filter((text) => text.trim()).length)
+    rightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setLocateRequest((prev) => ({ line, token: (prev?.token ?? 0) + 1 }))
   }
 
   async function handleCreatePreset(
@@ -437,6 +447,31 @@ export default function BatchWorkbench() {
     }
   }
 
+  async function handleEmptyCacheChange(rawValue: string): Promise<void> {
+    const parsed = Number.parseInt(rawValue, 10)
+    if (!Number.isInteger(parsed) || parsed < 0 || updatingEmptyCache) return
+    setUpdatingEmptyCache(true)
+    setEmptyCacheError(null)
+    try {
+      const next = await updateRuntimeSettings(parsed)
+      setStatus((current) =>
+        current ? { ...current, runtime_settings: next } : current,
+      )
+      core.setNotice(
+        next.applied_live
+          ? '显存缓存清理频率已更新为 ' + String(next.empty_cache_interval) + '：' + next.message
+          : '显存缓存清理频率已保存为 ' + String(next.empty_cache_interval) + '：' + next.message,
+        next.applied_live ? 'success' : 'warning',
+      )
+    } catch (error) {
+      const message = errorMessage(error)
+      setEmptyCacheError(message)
+      core.setNotice('更新显存缓存清理频率失败：' + message, 'error')
+    } finally {
+      setUpdatingEmptyCache(false)
+    }
+  }
+
   function handleAssetUploaded(asset: Asset): void {
     setAssets((items) => [asset, ...items.filter((item) => item.id !== asset.id)])
     core.setNotice('已上传素材「' + asset.name + '」。', 'success')
@@ -476,57 +511,28 @@ export default function BatchWorkbench() {
             <span />
             <span />
           </div>
-          <div>
-            <p className="batch-eyebrow">IRODORI · BATCH VOICE</p>
-            <h1>批量配音工作台</h1>
-          </div>
-        </div>
-        <div className="batch-header-actions">
-          <label className="batch-follow-toggle">
-            <input
-              type="checkbox"
-              checked={state.follow}
-              onChange={(event) => void core.setFollow(event.target.checked)}
-              disabled={core.busy > 0 && !state.follow}
-            />
-            <span>跟随 API 请求</span>
-          </label>
-          <button
-            className="quiet-button accent"
-            type="button"
-            onClick={() => setRecentOpen(true)}
+          <h1>Irodori 配音工作台</h1>
+          <span
+            className={'batch-mode-pill ' + modeCode.toLowerCase()}
+            title={
+              status?.mode === 'fake'
+                ? '当前为测试音模式：仅输出测试音用于验证流程，不会产生真实语音；需要真实音频请切换到 Irodori 模式。'
+                : modeBody
+            }
           >
-            最近记录
-          </button>
+            <span className="batch-mode-pill-dot" aria-hidden="true" />
+            {modeTitle}
+          </span>
         </div>
-      </header>
 
-      <section className={'batch-mode-banner ' + modeCode.toLowerCase()} aria-label="运行模式">
-        <span className="batch-mode-code">{modeCode}</span>
-        <div>
-          <strong>{modeTitle}</strong>
-          <p>{modeBody}</p>
-          {status?.mode === 'fake' ? (
-            <p className="batch-mode-detail">
-              这里不会产生真实语音；需要真实音频时请切换到 Irodori 模式。
-            </p>
-          ) : null}
-          {statusError ? (
-            <button
-              className="quiet-button"
-              type="button"
-              onClick={() => setStatusVersion((value) => value + 1)}
-            >
-              重新读取状态
-            </button>
-          ) : null}
+        <div className="batch-engine-strip">
           {baseModels && baseModels.items.length > 0 ? (
-            <div className="batch-base-model-bar">
-              <label htmlFor="batch-base-model-select" title={baseModels.active_checkpoint ?? activeBaseName}>
-                当前底模
-                <span className={'batch-family-pill ' + activeFamily + ' ' + activeVariant}>
-                  {activeVariantLabel.toUpperCase()}
-                </span>
+            <div className="batch-engine-control">
+              <label
+                htmlFor="batch-base-model-select"
+                title={baseModels.active_checkpoint ?? activeBaseName}
+              >
+                底模
               </label>
               <select
                 id="batch-base-model-select"
@@ -551,39 +557,110 @@ export default function BatchWorkbench() {
                   </option>
                 ))}
               </select>
-              {isSwitching ? (
-                <span className="batch-base-model-status">正在重启推理服务…</span>
-              ) : null}
-              {!isSwitching &&
-              status?.mode === 'irodori' &&
-              !status.inference.available &&
-              baseModels.launch_mode === 'managed' &&
-              baseModels.can_switch ? (
-                <button
-                  className="quiet-button accent"
-                  type="button"
-                  onClick={() => void handleStartInference()}
-                >
-                  启动推理服务
-                </button>
-              ) : null}
-              {baseModels.switch_error ? (
-                <span className="batch-base-model-error" role="alert">
-                  {baseModels.switch_error}
-                </span>
-              ) : !baseModels.can_switch && baseModels.cannot_switch_reason ? (
-                <span className="batch-base-model-hint">
-                  {baseModels.cannot_switch_reason}
-                </span>
-              ) : activeSegments > 0 ? (
-                <span className="batch-base-model-hint">
-                  生成队列运行中，完成后可切换底模
-                </span>
-              ) : null}
+            </div>
+          ) : null}
+
+          {status && runtimeSettings ? (
+            <div className="batch-engine-control">
+              <label htmlFor="batch-empty-cache-select" title={runtimeSettings.message}>
+                显存清理
+              </label>
+              <select
+                id="batch-empty-cache-select"
+                value={String(emptyCacheInterval)}
+                disabled={updatingEmptyCache}
+                onChange={(event) => void handleEmptyCacheChange(event.target.value)}
+                aria-label="显存缓存清理频率"
+                title={runtimeSettings.message}
+              >
+                {hasCustomEmptyCache ? (
+                  <option value={String(emptyCacheInterval)}>
+                    每 {emptyCacheInterval} 次释放
+                  </option>
+                ) : null}
+                {emptyCacheOptions.map((option) => (
+                  <option key={option.value} value={String(option.value)}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </div>
           ) : null}
         </div>
-      </section>
+
+        <div className="batch-header-actions">
+          <label
+            className="batch-follow-toggle"
+            title="开启后自动显示 SillyTavern 等外部应用提交的最新请求；开始手工编辑后自动退出跟随。"
+          >
+            <input
+              type="checkbox"
+              checked={state.follow}
+              onChange={(event) => void core.setFollow(event.target.checked)}
+              disabled={core.busy > 0 && !state.follow}
+            />
+            <span>跟随外部请求</span>
+          </label>
+          <button
+            className="quiet-button accent"
+            type="button"
+            onClick={() => setRecentOpen(true)}
+          >
+            最近记录
+          </button>
+        </div>
+      </header>
+
+      {statusError ||
+      isSwitching ||
+      baseModels?.switch_error ||
+      emptyCacheError ||
+      (!isSwitching &&
+        status?.mode === 'irodori' &&
+        !status.inference.available &&
+        baseModels?.launch_mode === 'managed' &&
+        baseModels?.can_switch) ? (
+        <section className={'batch-status-strip ' + modeCode.toLowerCase()} aria-label="运行状态提示">
+          {statusError ? (
+            <>
+              <span className="batch-status-strip-text">{modeBody}</span>
+              <button
+                className="quiet-button"
+                type="button"
+                onClick={() => setStatusVersion((value) => value + 1)}
+              >
+                重新读取状态
+              </button>
+            </>
+          ) : null}
+          {isSwitching ? (
+            <span className="batch-base-model-status">正在重启推理服务…</span>
+          ) : null}
+          {!isSwitching &&
+          status?.mode === 'irodori' &&
+          !status.inference.available &&
+          baseModels?.launch_mode === 'managed' &&
+          baseModels?.can_switch ? (
+            <button
+              className="quiet-button accent"
+              type="button"
+              onClick={() => void handleStartInference()}
+            >
+              启动推理服务
+            </button>
+          ) : null}
+          {baseModels?.switch_error ? (
+            <span className="batch-base-model-error" role="alert">
+              {baseModels.switch_error}
+            </span>
+          ) : null}
+          {emptyCacheError ? (
+            <span className="batch-base-model-error" role="alert">
+              {emptyCacheError}
+            </span>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="batch-messages" aria-live="polite">
         {core.loadError ? (
@@ -647,8 +724,8 @@ export default function BatchWorkbench() {
             </ul>
           </div>
         ) : null}
-        {core.notice ? (
-          <div className={'batch-message ' + core.notice.kind} role="status">
+        {core.notice && core.notice.kind === 'error' ? (
+          <div className="batch-message error" role="alert">
             <p>{core.notice.text}</p>
             <button className="quiet-button" type="button" onClick={core.clearNotice}>
               关闭
@@ -696,16 +773,26 @@ export default function BatchWorkbench() {
           onDeletePreset={handleDeletePreset}
           onPresetOrderSaved={setPresets}
           onRefreshAssets={() => setAssetsVersion((value) => value + 1)}
-          onRefreshLoras={() => setLorasVersion((value) => value + 1)}
+          onRefreshLoras={() => {
+            lorasForceRefreshRef.current = true
+            setLorasVersion((value) => value + 1)
+          }}
           onAssetUploaded={handleAssetUploaded}
           onRenameAsset={handleRenameAsset}
         />
 
-        <PreviewBar player={preview} />
+        <ConflictPanel
+          conflicts={state.batch?.conflicts ?? []}
+          segments={state.batch?.segments ?? []}
+          busy={core.busy > 0}
+          onResolve={(conflictId, choice, segmentId) =>
+            void core.resolveConflict(conflictId, choice, segmentId)
+          }
+        />
 
         <TextWorkspace
           rulesScopeKey={String(state.editorSession)}
-          savedPersistentRules={savedRules?.persistent_rules??null}
+          savedPersistentRules={savedRules?.persistent_rules ?? null}
           onSavePersistentRules={handleSaveRules}
           leftText={state.leftText}
           rightText={state.rightText}
@@ -718,25 +805,42 @@ export default function BatchWorkbench() {
           follow={state.follow}
           origin={externalOrigin}
           busy={core.busy > 0}
+          saving={core.saving}
           savePaused={core.savePaused}
           canGenerate={canGenerate}
           rightRef={rightRef}
+          activeSentenceIndex={sentenceIndex}
+          locateRequest={locateRequest}
           onSentenceFocus={setSentenceIndex}
-          voiceControls={<SentenceVoicePicker
-            index={sentenceIndex}
-            text={sentenceIndex == null ? '' : state.rightText.split('\n').filter((line) => line.trim())[sentenceIndex] ?? ''}
-            config={state.config}
-            overrides={sentenceIndex == null || state.rightDirty ? {} :
-              state.overrides[state.batch?.segments[sentenceIndex]?.id ?? ''] ?? {}}
-            presets={presets}
-            disabled={core.busy > 0 || core.savePaused || !state.batch}
-            onChange={(id) => {
-              if (sentenceIndex == null) return
-              const preset = presets.find((item) => item.id === id)
-              if (id && !preset) return
-              void core.applySentenceVoice(sentenceIndex, preset?.config ?? null)
-            }}
-          />}
+          voiceControls={
+            <SentenceVoicePicker
+              index={sentenceIndex}
+              text={
+                sentenceIndex == null
+                  ? ''
+                  : state.rightText
+                      .split('\n')
+                      .filter((line) => line.trim())[sentenceIndex] ?? ''
+              }
+              config={state.config}
+              overrides={
+                sentenceIndex == null || state.rightDirty
+                  ? {}
+                  : state.overrides[state.batch?.segments[sentenceIndex]?.id ?? ''] ?? {}
+              }
+              presets={presets}
+              loras={loras}
+              activeFamily={activeFamily}
+              activeVariant={activeVariant}
+              disabled={core.busy > 0 || core.savePaused || !state.batch}
+              onChange={(id) => {
+                if (sentenceIndex == null) return
+                const preset = presets.find((item) => item.id === id)
+                if (id && !preset) return
+                void core.applySentenceVoice(sentenceIndex, preset?.config ?? null)
+              }}
+            />
+          }
           onLeftChange={core.updateLeft}
           onRightChange={core.updateRight}
           onProcessingChange={core.updateProcessing}
@@ -744,15 +848,6 @@ export default function BatchWorkbench() {
           onClearNewBatch={() => void core.createNewBatch('')}
           onGenerate={() => void core.generate(false)}
           onGenerateAll={() => void core.generate(true)}
-        />
-
-        <ConflictPanel
-          conflicts={state.batch?.conflicts ?? []}
-          segments={state.batch?.segments ?? []}
-          busy={core.busy > 0}
-          onResolve={(conflictId, choice, segmentId) =>
-            void core.resolveConflict(conflictId, choice, segmentId)
-          }
         />
 
         <ResultPanel
@@ -789,14 +884,37 @@ export default function BatchWorkbench() {
         </span>
       </footer>
 
-      <QueueFooter
-        queue={core.queue}
-        queueError={core.queueError}
-        queueLoading={core.queueLoading}
-        busy={core.busy > 0}
-        onCancel={(batchId) => void core.cancelTasks(batchId)}
-        onRefresh={() => void core.refreshQueue()}
-      />
+      {core.notice && core.notice.kind !== 'error' ? (
+        <div
+          className={'batch-floating-toast ' + core.notice.kind}
+          role="status"
+          aria-live="polite"
+        >
+          <span>{core.notice.text}</span>
+          <button
+            className="batch-toast-close"
+            type="button"
+            aria-label="关闭提示"
+            onClick={core.clearNotice}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      <div className="batch-studio-dock">
+        <div className="batch-studio-dock-inner">
+          <PreviewBar player={preview} />
+          <QueueFooter
+            queue={core.queue}
+            queueError={core.queueError}
+            queueLoading={core.queueLoading}
+            busy={core.busy > 0}
+            onCancel={(batchId) => void core.cancelTasks(batchId)}
+            onRefresh={() => void core.refreshQueue()}
+          />
+        </div>
+      </div>
 
       <RecentDrawer
         open={recentOpen}

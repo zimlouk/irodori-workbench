@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request, UploadFile, File
 from fastapi.responses import Response, StreamingResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
@@ -107,9 +108,12 @@ def register_external_routes(app, service):
     def voices():
         if not hasattr(adapter(), 'client'):
             return {'object': 'list', 'data': [{'id': 'none', 'no_ref': True}]}
-        r = adapter().client.get('/v1/audio/voices', timeout=10)
-        r.raise_for_status()
-        return r.json()
+        try:
+            r = adapter().client.get('/v1/audio/voices', timeout=10)
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(503, '推理服务尚未就绪，请稍后再试') from exc
 
     def import_reference(session, value):
         path = Path(value).resolve()

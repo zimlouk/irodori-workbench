@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, isAbortError } from '../api'
-import { fetchBatch, fetchBatches } from '../batch-api'
+import { fetchBatch, fetchBatchesPage } from '../batch-api'
 import type { Batch, BatchSummary } from '../batch-api'
 import {
   currentJob,
@@ -9,6 +9,8 @@ import {
   segmentStatus,
   statusLabel,
 } from './model'
+
+const PAGE_SIZE = 40
 
 interface RecentDrawerProps {
   open: boolean
@@ -33,7 +35,10 @@ export function RecentDrawer({
 }: RecentDrawerProps) {
   const [search, setSearch] = useState('')
   const [items, setItems] = useState<BatchSummary[]>([])
+  const [total, setTotal] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [details, setDetails] = useState<Record<string, Batch>>({})
   const [detailErrors, setDetailErrors] = useState<Record<string, string>>({})
@@ -53,14 +58,29 @@ export function RecentDrawer({
 
   useEffect(() => {
     if (!open) return
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
+  useEffect(() => {
+    if (!open) return
     const controller = new AbortController()
     let active = true
     const timer = window.setTimeout(() => {
       setLoading(true)
       setError(null)
-      void fetchBatches(search, controller.signal)
-        .then((results) => {
-          if (active) setItems(results)
+      void fetchBatchesPage(
+        { search, limit: PAGE_SIZE, offset: 0, includeSource: false },
+        controller.signal,
+      )
+        .then((page) => {
+          if (!active) return
+          setItems(page.items)
+          setTotal(page.total)
+          setHasMore(page.hasMore)
         })
         .catch((reason: unknown) => {
           if (active && !isAbortError(reason)) setError(errorMessage(reason))
@@ -68,13 +88,40 @@ export function RecentDrawer({
         .finally(() => {
           if (active) setLoading(false)
         })
-    }, 280)
+    }, 240)
     return () => {
       active = false
       controller.abort()
       window.clearTimeout(timer)
     }
   }, [open, search])
+
+  async function loadMore(): Promise<void> {
+    if (loadingMore || !hasMore) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const page = await fetchBatchesPage({
+        search,
+        limit: PAGE_SIZE,
+        offset: items.length,
+        includeSource: false,
+      })
+      if (!activeRef.current) return
+      setItems((prev) => {
+        const seen = new Set(prev.map((p) => p.id))
+        return [...prev, ...page.items.filter((it) => !seen.has(it.id))]
+      })
+      setTotal(page.total)
+      setHasMore(page.hasMore)
+    } catch (reason) {
+      if (activeRef.current && !isAbortError(reason)) {
+        setError(errorMessage(reason))
+      }
+    } finally {
+      if (activeRef.current) setLoadingMore(false)
+    }
+  }
 
   async function loadDetail(id: string): Promise<void> {
     try {
@@ -126,8 +173,12 @@ export function RecentDrawer({
       <aside className="batch-drawer" aria-labelledby="batch-drawer-title">
         <header className="batch-drawer-head">
           <div>
-            <p className="batch-kicker">自动保留</p>
             <h2 id="batch-drawer-title">最近记录</h2>
+            <p className="batch-hint" style={{ marginTop: 2 }}>
+              {total > 0
+                ? '共 ' + String(total) + ' 条记录 · 当前显示 ' + String(items.length) + ' 条'
+                : '自动保留所有编辑与外部请求历史'}
+            </p>
           </div>
           <button className="quiet-button" type="button" onClick={onClose}>
             关闭
@@ -158,10 +209,14 @@ export function RecentDrawer({
           {items.map((item) => {
             const detail = details[item.id]
             const isOpen = openIds[item.id] === true
+            const isCurrent = item.id === currentBatchId
+            const isEmpty = item.segment_count === 0 && !(item.preview || item.source).trim()
             return (
               <article
                 className={
-                  'batch-recent-row' + (item.id === currentBatchId ? ' current' : '')
+                  'batch-recent-row' +
+                  (isCurrent ? ' current' : '') +
+                  (isEmpty ? ' is-empty-batch' : '')
                 }
                 key={item.id}
               >
@@ -178,27 +233,30 @@ export function RecentDrawer({
                         : ''}
                     </span>
                     <span className="batch-recent-origin">
-                      {displayOrigin(item.origin,item.generation_purpose)}
-                      {item.id === currentBatchId ? ' · 当前批次' : ''}
+                      {displayOrigin(item.origin, item.generation_purpose)}
                     </span>
                   </div>
                   <div className="batch-recent-actions">
                     <button
-                      className="quiet-button"
+                      className="batch-ghost-link"
                       type="button"
                       aria-expanded={isOpen}
                       onClick={() => toggleDetail(item.id)}
                     >
                       {isOpen ? '收起' : '展开'}
                     </button>
-                    <button
-                      className="quiet-button accent"
-                      type="button"
-                      disabled={busy || savePaused || item.id === currentBatchId}
-                      onClick={() => onRestore(item.id)}
-                    >
-                      恢复到编辑区
-                    </button>
+                    {isCurrent ? (
+                      <span className="batch-current-tag">当前批次</span>
+                    ) : (
+                      <button
+                        className="quiet-button accent"
+                        type="button"
+                        disabled={busy || savePaused}
+                        onClick={() => onRestore(item.id)}
+                      >
+                        恢复到编辑区
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -280,6 +338,21 @@ export function RecentDrawer({
             )
           })}
         </div>
+
+        {hasMore ? (
+          <div className="batch-recent-more">
+            <button
+              className="quiet-button accent"
+              type="button"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {loadingMore
+                ? '正在加载更多…'
+                : '加载更多（已显示 ' + String(items.length) + ' / ' + String(total) + ' 条）'}
+            </button>
+          </div>
+        ) : null}
 
         {audio ? (
           <div className="batch-audio-strip">

@@ -14,9 +14,10 @@ from sqlalchemy import select, update
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
-from .inference import FakeInferenceAdapter, IrodoriInferenceAdapter, InferenceUncertain
+from .inference import FakeInferenceAdapter, IrodoriInferenceAdapter, InferenceUncertain, RuntimeUpdateUnsupported
 from .inference_process import ManagedInferenceSupervisor
 from .storage import Job, Asset, Preference, open_store, utc_now
 from .catalog import inspect_wav, lora_catalog
@@ -47,9 +48,36 @@ def job_view(job: Job) -> dict:
             "audio_url": f"/api/v1/jobs/{job.id}/audio" if job.audio_file else None}
 
 
+DEFAULT_EMPTY_CACHE_INTERVAL = 10
+MAX_EMPTY_CACHE_INTERVAL = 1000
+EMPTY_CACHE_PREF_ID = "runtime-settings"
+
+
 class SelectBaseModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model_id: str = Field(min_length=1, max_length=100)
+
+
+class RuntimeSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    empty_cache_interval: StrictInt = Field(ge=0, le=MAX_EMPTY_CACHE_INTERVAL)
+
+
+def _valid_empty_cache_interval(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if 0 <= value <= MAX_EMPTY_CACHE_INTERVAL:
+        return value
+    return None
+
+
+def _load_empty_cache_interval(session) -> int:
+    pref = session.get(Preference, EMPTY_CACHE_PREF_ID)
+    if pref and isinstance(pref.document, dict):
+        parsed = _valid_empty_cache_interval(pref.document.get("empty_cache_interval"))
+        if parsed is not None:
+            return parsed
+    return DEFAULT_EMPTY_CACHE_INTERVAL
 
 
 def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path | None = None) -> FastAPI:
@@ -82,6 +110,7 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
             saved_model = session.get(Preference, "base-model")
             saved_id = (saved_model.document or {}).get("model_id") if saved_model else None
             supervisor.set_initial_model(saved_id)
+            supervisor.set_empty_cache_interval(_load_empty_cache_interval(session))
         stop = asyncio.Event()
         with app.state.write_lock, sessions.begin() as session:
             app.state.batch_service.migrate_projects(session)
@@ -178,7 +207,18 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
     async def invalid_configuration(_request, exc):
         if getattr(_request.scope.get('route'),'path',None) == '/v1/audio/speech':
             return JSONResponse({'detail':'语音生成配置不合法，请检查预设或生成参数'},status_code=422)
-        return JSONResponse({'detail': str(exc)}, status_code=422)
+        errors = exc.errors()
+        for err in errors:
+            loc = err.get('loc') or ()
+            if 'text' in loc and err.get('type') == 'string_too_long':
+                return JSONResponse({'detail': '单句正文不能超过 4096 字，请拆分后再生成'}, status_code=422)
+            if 'text' in loc and err.get('type') == 'string_too_short':
+                return JSONResponse({'detail': '请输入非空台词文本'}, status_code=422)
+        friendly = '；'.join(
+            f"{'.'.join(str(p) for p in (err.get('loc') or ()))}: {err.get('msg', '参数不合法')}"
+            for err in errors[:3]
+        ) or '参数校验未通过，请检查输入'
+        return JSONResponse({'detail': friendly}, status_code=422)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
     @app.middleware("http")
@@ -194,20 +234,170 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
 
     app.add_middleware(CORSMiddleware, allow_origins=sorted(settings.allowed_origins),
                        allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-                       allow_headers=['Content-Type', 'Authorization'],
+                       allow_headers=['Content-Type', 'Authorization', 'X-Application-Id', 'X-Generation-Purpose'],
                        expose_headers=['X-Job-Id', 'X-Preset-Version', 'Content-Disposition'])
 
     @app.get('/api/v1/health')
     def health():
         return {'service': 'irodori-workbench', 'ready': True}
 
+    def runtime_settings_view(
+        inference: dict | None,
+        *,
+        saved_value: int | None = None,
+        applied_live: bool | None = None,
+        supports_override: bool | None = None,
+        live_override: int | None = None,
+        message: str | None = None,
+    ) -> dict:
+        if saved_value is None:
+            with app.state.sessions() as session:
+                saved_value = _load_empty_cache_interval(session)
+        available = bool((inference or {}).get("available"))
+        caps_runtime = ((inference or {}).get("capabilities") or {}).get("runtime") or {}
+        live_interval = None
+        supports_live_update = False
+        if available and isinstance(caps_runtime, dict) and "empty_cache_interval" in caps_runtime:
+            parsed_live = _valid_empty_cache_interval(caps_runtime.get("empty_cache_interval"))
+            if parsed_live is not None:
+                live_interval = parsed_live
+                supports_live_update = True
+        if supports_override is not None:
+            supports_live_update = supports_override
+        if live_override is not None:
+            live_interval = live_override
+        if applied_live is None:
+            applied_live = supports_live_update and live_interval == saved_value
+        if message is None:
+            if mode == "fake":
+                message = "当前为测试音模式；设置已保存，将在启动支持该功能的真实推理服务时注入。"
+            elif supervisor.switching:
+                message = "推理服务正在启动或切换中；设置已保存，将在启动完成后自动注入生效。"
+            elif not available:
+                if settings.launch_mode == "external":
+                    message = "当前推理服务未连接；设置已保存。外部模式请在启动外部服务时自行配置 IRODORI_EMPTY_CACHE_INTERVAL。"
+                else:
+                    message = "当前推理服务未启动；设置已保存，将在下次启动托管服务时自动注入。"
+            elif not supports_live_update:
+                message = "当前推理服务不支持运行时热更新（如 v4 或旧版 Server）；设置已保存，将在下次启动支持该功能的服务时生效。"
+            elif live_interval != saved_value:
+                message = f"设置已保存（{saved_value}），当前服务运行值为 {live_interval}；再次选择可实时同步。"
+            elif settings.launch_mode == "external":
+                message = "已实时生效（外部模式仅热更新当前运行实例，重启后不会由工作台自动注入环境变量）。"
+            else:
+                message = "已实时生效，并已保存供下次托管启动自动注入。"
+        return {
+            "empty_cache_interval": saved_value,
+            "live_empty_cache_interval": live_interval,
+            "supports_live_update": supports_live_update,
+            "applied_live": applied_live,
+            "launch_mode": settings.launch_mode,
+            "message": message,
+        }
+
     @app.get("/api/v1/status")
     def status():
         with app.state.sessions() as session:
             session.execute(select(1))
+            saved_interval = _load_empty_cache_interval(session)
         inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
-        return {"service": "irodori-workbench", "mode": mode, "database": "ok",
-                "inference": inference, "base_models": supervisor.snapshot(inference), "version": "0.5.0"}
+        return {
+            "service": "irodori-workbench",
+            "mode": mode,
+            "database": "ok",
+            "inference": inference,
+            "base_models": supervisor.snapshot(inference),
+            "runtime_settings": runtime_settings_view(inference, saved_value=saved_interval),
+            "version": "0.5.0",
+        }
+
+    @app.get("/api/v1/runtime-settings")
+    def get_runtime_settings():
+        with app.state.sessions() as session:
+            saved_interval = _load_empty_cache_interval(session)
+        inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
+        return runtime_settings_view(inference, saved_value=saved_interval)
+
+    @app.patch("/api/v1/runtime-settings")
+    def update_runtime_settings(body: RuntimeSettingsUpdate):
+        value = int(body.empty_cache_interval)
+        with app.state.write_lock, app.state.sessions.begin() as session:
+            pref = session.get(Preference, EMPTY_CACHE_PREF_ID)
+            if pref is None:
+                session.add(Preference(id=EMPTY_CACHE_PREF_ID, revision=1, document={"empty_cache_interval": value}))
+            else:
+                doc = dict(pref.document) if isinstance(pref.document, dict) else {}
+                doc["empty_cache_interval"] = value
+                pref.document = doc
+                pref.revision += 1
+            supervisor.set_empty_cache_interval(value)
+        inference = adapter.status() if hasattr(adapter, "status") else {"available": True, "kind": mode}
+        if mode == "fake":
+            return runtime_settings_view(inference, saved_value=value, applied_live=False)
+        if supervisor.switching:
+            return runtime_settings_view(
+                inference,
+                saved_value=value,
+                applied_live=False,
+                message="推理服务正在启动或切换中；设置已保存，将在启动完成后自动注入生效。",
+            )
+        if not inference.get("available"):
+            return runtime_settings_view(inference, saved_value=value, applied_live=False)
+        caps_runtime = ((inference.get("capabilities") or {}).get("runtime") or {})
+        if not isinstance(caps_runtime, dict) or "empty_cache_interval" not in caps_runtime:
+            return runtime_settings_view(
+                inference,
+                saved_value=value,
+                applied_live=False,
+                supports_override=False,
+                message="当前推理服务不支持运行时热更新；设置已保存，将在下次启动支持该功能的服务时生效。",
+            )
+        if not hasattr(adapter, "update_runtime"):
+            return runtime_settings_view(
+                inference,
+                saved_value=value,
+                applied_live=False,
+                supports_override=False,
+                message="当前推理服务适配器不支持运行时热更新；设置已保存，将在下次启动支持该功能的服务时生效。",
+            )
+        try:
+            updated = adapter.update_runtime(empty_cache_interval=value)
+        except RuntimeUpdateUnsupported:
+            return runtime_settings_view(
+                inference,
+                saved_value=value,
+                applied_live=False,
+                supports_override=False,
+                message="当前推理服务不支持运行时热更新；设置已保存，将在下次启动支持该功能的服务时生效。",
+            )
+        except (httpx.HTTPError, RuntimeError) as exc:
+            suffix = (
+                "将在下次启动托管服务时自动注入。"
+                if settings.launch_mode == "managed"
+                else "外部模式不会在重启时由工作台自动注入环境变量。"
+            )
+            return runtime_settings_view(
+                inference,
+                saved_value=value,
+                applied_live=False,
+                message=f"设置已保存，但热更新当前推理服务失败：{exc}。{suffix}",
+            )
+        reported = _valid_empty_cache_interval(updated.get("empty_cache_interval")) if isinstance(updated, dict) else None
+        if reported is None:
+            reported = value
+        message = (
+            "已实时生效（外部模式仅热更新当前运行实例，重启后不会由工作台自动注入环境变量）。"
+            if settings.launch_mode == "external"
+            else "已实时生效（无需重载模型），并已保存供下次托管启动自动注入。"
+        )
+        return runtime_settings_view(
+            inference,
+            saved_value=value,
+            applied_live=True,
+            supports_override=True,
+            live_override=reported,
+            message=message,
+        )
 
     @app.get("/api/v1/base-models")
     def list_base_models():
@@ -265,9 +455,9 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
                                 status_code=202 if mode == "irodori" else 200)
 
     @app.get("/api/v1/loras")
-    def list_loras():
+    def list_loras(refresh: bool = False):
         return {"items": [{key: value for key, value in item.items() if key not in {"path", "aliases"}}
-                          for item in lora_catalog(lora_settings)]}
+                          for item in lora_catalog(lora_settings, refresh=refresh)]}
 
     def asset_view(asset):
         return {"id": asset.id, "name": asset.name, "duration_seconds": asset.duration_seconds,
@@ -283,7 +473,7 @@ def create_app(data_dir: Path | None = None, adapter=None, lora_settings: Path |
     async def upload_asset(file: UploadFile = File(...)):
         try:
             if Path(file.filename or "").suffix.lower() != ".wav":
-                raise HTTPException(422, "P1 只接受 PCM WAV 参考音频")
+                raise HTTPException(422, "仅支持 PCM WAV 参考音频")
             data = await file.read(30 * 1024 * 1024 + 1)
             if len(data) > 30 * 1024 * 1024:
                 raise HTTPException(413, "参考文件超过 30MiB")

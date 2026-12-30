@@ -13,6 +13,14 @@ import type {
 } from '../p2-api'
 import { ConfigEditor } from './ConfigEditor'
 import { emptyConfig, validateConfig } from './model'
+import { formatVariantLabel } from '../lora-label'
+import {
+  filterPresets,
+  groupAssets,
+  isPresetCompatible,
+  presetModelInfo,
+} from '../voice-organization'
+import type { PresetVersionFilter } from '../voice-organization'
 
 function shortNumber(value: number): string {
   return new Intl.NumberFormat('zh-CN').format(value)
@@ -67,19 +75,46 @@ export function PresetPanel({
   const [deleting, setDeleting] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const [localNotice, setLocalNotice] = useState<string | null>(null)
+  const [presetQuery, setPresetQuery] = useState('')
+  const [versionFilter, setVersionFilter] = useState<PresetVersionFilter>('compatible')
 
   const selected = presets.find((preset) => preset.id === selectedId) ?? null
   const locked = saving || busy || deleting
+  const activeVariantLabel = formatVariantLabel(activeVariant, activeFamily)
+
+  const versionCounts = useMemo(() => {
+    let compatible = 0
+    let v5 = 0
+    let v4 = 0
+    for (const preset of presets) {
+      if (isPresetCompatible(preset, loras, activeFamily, activeVariant)) compatible += 1
+      const info = presetModelInfo(preset, loras)
+      if (info.kind === 'base' || info.family === 'v5') v5 += 1
+      if (info.kind === 'base' || info.family === 'v4') v4 += 1
+    }
+    return { all: presets.length, compatible, v5, v4 }
+  }, [presets, loras, activeFamily, activeVariant])
+
+  const visiblePresets = useMemo(
+    () =>
+      filterPresets(presets, loras, {
+        query: presetQuery,
+        versionFilter: loras.length > 0 ? versionFilter : 'all',
+        activeFamily,
+        activeVariant,
+      }),
+    [presets, loras, presetQuery, versionFilter, activeFamily, activeVariant],
+  )
 
   const groups = useMemo(() => {
     const groups: [string,P2Preset[]][] = []
-    presets.forEach((preset) => {
+    visiblePresets.forEach((preset) => {
       const prior = groups[groups.length-1]
       if(prior?.[0]===preset.voice_name) prior[1].push(preset)
       else groups.push([preset.voice_name,[preset]])
     })
     return groups
-  }, [presets])
+  }, [visiblePresets])
 
   function markDirty() {
     setDirty(true)
@@ -277,6 +312,45 @@ export function PresetPanel({
           新建预设
         </button>
 
+        {presets.length > 0 ? (
+          <div className="p2-filter-bar">
+            <input
+              type="search"
+              className="p2-search-input"
+              value={presetQuery}
+              onChange={(event) => setPresetQuery(event.target.value)}
+              placeholder="搜索角色、预设名或作品…"
+              aria-label="搜索音色预设"
+            />
+            {loras.length > 0 ? (
+              <div className="p2-filter-tabs" role="tablist" aria-label="按底模版本筛选预设">
+                {(
+                  [
+                    ['compatible', '当前底模 (' + String(versionCounts.compatible) + ')'],
+                    ['all', '全部 (' + String(versionCounts.all) + ')'],
+                    ['v5', 'v5 (' + String(versionCounts.v5) + ')'],
+                    ['v4', 'v4 (' + String(versionCounts.v4) + ')'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={versionFilter === key}
+                    className={
+                      'p2-filter-chip' + (versionFilter === key ? ' is-active' : '')
+                    }
+                    onClick={() => setVersionFilter(key)}
+                    title={key === 'compatible' ? '仅显示兼容 ' + activeVariantLabel + ' 的预设' : undefined}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {loading && presets.length === 0 ? (
           <p className="p2-empty-line">正在读取预设……</p>
         ) : error ? (
@@ -288,13 +362,35 @@ export function PresetPanel({
           </div>
         ) : presets.length === 0 ? (
           <p className="p2-empty-line">还没有预设。可以先创建一个角色预设。</p>
+        ) : visiblePresets.length === 0 ? (
+          <p className="p2-empty-line">
+            当前筛选条件下没有匹配的预设。
+            {versionFilter !== 'all' || presetQuery ? (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={() => {
+                    setPresetQuery('')
+                    setVersionFilter('all')
+                  }}
+                >
+                  显示全部
+                </button>
+              </>
+            ) : null}
+          </p>
         ) : (
           <div className="p2-preset-groups">
             {groups.map(([group, items], index) => (
               <section key={index}>
                 <h3>{group} <small>{items[0]?.work??'其他'}</small></h3>
                 <ul>
-                  {items.map((preset) => (
+                  {items.map((preset) => {
+                    const info = presetModelInfo(preset, loras)
+                    const refCount = preset.config.reference_asset_ids.length
+                    return (
                     <li key={preset.id}>
                       <button
                         type="button"
@@ -309,7 +405,19 @@ export function PresetPanel({
                       >
                         <span>
                           <strong>{preset.name}</strong>
-                          <small>预设第{String(preset.version)}版</small>
+                          {loras.length > 0 ? (
+                            <span
+                              className={
+                                'p2-mini-badge ' +
+                                (info.family ?? info.kind)
+                              }
+                            >
+                              {info.label}
+                            </span>
+                          ) : null}
+                          <small>
+                            {refCount > 0 ? String(refCount) + ' 参考' : '无参考'} · v{String(preset.version)}
+                          </small>
                         </span>
                         <span className="p2-preset-time">
                           {preset.updated_at
@@ -318,7 +426,8 @@ export function PresetPanel({
                         </span>
                       </button>
                     </li>
-                  ))}
+                    )
+                  })}
                 </ul>
               </section>
             ))}
@@ -435,6 +544,7 @@ export function PresetPanel({
 
 interface AssetPanelProps {
   assets: Asset[]
+  loras?: Lora[]
   loading: boolean
   error: string | null
   onRefresh: () => void
@@ -449,6 +559,7 @@ interface UploadIssue {
 
 export function AssetPanel({
   assets,
+  loras = [],
   loading,
   error,
   onRefresh,
@@ -467,7 +578,34 @@ export function AssetPanel({
     name: string
   } | null>(null)
   const [uploadIssues, setUploadIssues] = useState<UploadIssue[]>([])
+  const [assetQuery, setAssetQuery] = useState('')
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const groups = useMemo(
+    () => groupAssets(assets, loras, { query: assetQuery }),
+    [assets, loras, assetQuery],
+  )
+  const defaultExpanded = assetQuery.trim().length > 0 || groups.length <= 3
+
+  function isGroupOpen(key: string): boolean {
+    if (assetQuery.trim().length > 0) return true
+    if (Object.prototype.hasOwnProperty.call(expandedGroups, key)) {
+      return expandedGroups[key]
+    }
+    return defaultExpanded
+  }
+
+  function toggleGroup(key: string): void {
+    const nextOpen = !isGroupOpen(key)
+    setExpandedGroups((prev) => ({ ...prev, [key]: nextOpen }))
+  }
+
+  function setAllGroupsOpen(open: boolean): void {
+    const next: Record<string, boolean> = {}
+    for (const group of groups) next[group.key] = open
+    setExpandedGroups(next)
+  }
 
   const preview = previewId
     ? assets.find((asset) => asset.id === previewId) ?? null
@@ -552,7 +690,6 @@ export function AssetPanel({
     <section className="p2-subpanel p2-assets-panel">
       <div className="p2-subheading">
         <div>
-          <p className="kicker">ASSET LIBRARY</p>
           <h2>素材管理</h2>
         </div>
         <div className="p2-inline-row">
@@ -585,8 +722,42 @@ export function AssetPanel({
       </div>
 
       <p className="p2-hint">
-        单个 WAV 最大 30 MiB；可多选串行上传。P2 范围内不提供删除素材。
+        单个 WAV 最大 30 MiB；可多选串行上传。素材按角色与轨道自动归组，点击组标题可展开或折叠。
       </p>
+
+      {assets.length > 0 ? (
+        <div className="p2-asset-toolbar">
+          <input
+            type="search"
+            className="p2-search-input"
+            value={assetQuery}
+            onChange={(event) => setAssetQuery(event.target.value)}
+            placeholder="搜索素材名、角色或轨道…"
+            aria-label="搜索参考素材"
+          />
+          <span className="p2-asset-count">
+            共 {String(assets.length)} 条 · {String(groups.length)} 组
+          </span>
+          <div className="p2-inline-row">
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setAllGroupsOpen(true)}
+              disabled={groups.length === 0}
+            >
+              全部展开
+            </button>
+            <button
+              className="quiet-button"
+              type="button"
+              onClick={() => setAllGroupsOpen(false)}
+              disabled={groups.length === 0 || assetQuery.trim().length > 0}
+            >
+              全部折叠
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {uploadProgress ? (
         <div className="p2-upload-progress" role="status">
@@ -625,80 +796,109 @@ export function AssetPanel({
         </div>
       ) : assets.length === 0 ? (
         <p className="p2-empty-line">还没有素材。上传 WAV 后可试听、改名并加入参考。</p>
+      ) : groups.length === 0 ? (
+        <p className="p2-empty-line">没有找到匹配「{assetQuery}」的参考素材。</p>
       ) : (
-        <ul className="p2-asset-grid">
-          {assets.map((asset) => (
-            <li key={asset.id} className="p2-asset-card">
-              <div className="p2-asset-top">
-                <strong title={asset.name}>{asset.name}</strong>
-                <span className="p2-mono">{asset.id.slice(0, 8)}</span>
-              </div>
-              <p className="p2-asset-meta">
-                {formatDuration(asset.duration_seconds)} ·{' '}
-                {shortNumber(asset.sample_rate)} Hz · {asset.channels} 声道
-              </p>
-
-              {renameId === asset.id ? (
-                <div className="p2-rename-row">
-                  <label htmlFor={'p2-asset-rename-' + asset.id}>
-                    素材名称
-                  </label>
-                  <input
-                    id={'p2-asset-rename-' + asset.id}
-                    value={renameValue}
-                    onChange={(event) => {
-                      setRenameValue(event.target.value)
-                      setRenameError(null)
-                    }}
-                    maxLength={200}
-                    disabled={renaming}
-                  />
-                  <button
-                    className="quiet-button accent"
-                    type="button"
-                    onClick={() => void submitRename(asset)}
-                    disabled={renaming}
-                  >
-                    {renaming ? '保存中……' : '保存名称'}
-                  </button>
-                  <button
-                    className="quiet-button"
-                    type="button"
-                    onClick={() => {
-                      setRenameId(null)
-                      setRenameError(null)
-                    }}
-                    disabled={renaming}
-                  >
-                    取消
-                  </button>
-                  {renameError ? (
-                    <span className="p2-inline-error" role="alert">
-                      {renameError}
+        <div className="p2-asset-groups">
+          {groups.map((group) => {
+            const open = isGroupOpen(group.key)
+            return (
+              <section key={group.key} className="p2-asset-group">
+                <button
+                  type="button"
+                  className={'p2-asset-group-head' + (open ? ' is-open' : '')}
+                  aria-expanded={open}
+                  onClick={() => toggleGroup(group.key)}
+                >
+                  <span className="p2-asset-group-title">
+                    <span className="p2-chevron" aria-hidden="true">
+                      {open ? '▾' : '▸'}
                     </span>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="p2-inline-row">
-                  <button
-                    className="quiet-button"
-                    type="button"
-                    onClick={() => setPreviewId(asset.id)}
-                  >
-                    试听
-                  </button>
-                  <button
-                    className="quiet-button"
-                    type="button"
-                    onClick={() => startRename(asset)}
-                  >
-                    改名
-                  </button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+                    <strong>{group.label}</strong>
+                  </span>
+                  <span className="p2-asset-group-meta">
+                    {String(group.assets.length)} 条 · {formatDuration(group.totalDurationSeconds)}
+                  </span>
+                </button>
+                {open ? (
+                  <ul className="p2-asset-grid">
+                    {group.assets.map((asset) => (
+                      <li key={asset.id} className="p2-asset-card">
+                        <div className="p2-asset-top">
+                          <strong title={asset.name}>{asset.name}</strong>
+                          <span className="p2-mono">{asset.id.slice(0, 8)}</span>
+                        </div>
+                        <p className="p2-asset-meta">
+                          {formatDuration(asset.duration_seconds)} ·{' '}
+                          {shortNumber(asset.sample_rate)} Hz · {asset.channels} 声道
+                        </p>
+
+                        {renameId === asset.id ? (
+                          <div className="p2-rename-row">
+                            <label htmlFor={'p2-asset-rename-' + asset.id}>
+                              素材名称
+                            </label>
+                            <input
+                              id={'p2-asset-rename-' + asset.id}
+                              value={renameValue}
+                              onChange={(event) => {
+                                setRenameValue(event.target.value)
+                                setRenameError(null)
+                              }}
+                              maxLength={200}
+                              disabled={renaming}
+                            />
+                            <button
+                              className="quiet-button accent"
+                              type="button"
+                              onClick={() => void submitRename(asset)}
+                              disabled={renaming}
+                            >
+                              {renaming ? '保存中……' : '保存名称'}
+                            </button>
+                            <button
+                              className="quiet-button"
+                              type="button"
+                              onClick={() => {
+                                setRenameId(null)
+                                setRenameError(null)
+                              }}
+                              disabled={renaming}
+                            >
+                              取消
+                            </button>
+                            {renameError ? (
+                              <span className="p2-inline-error" role="alert">
+                                {renameError}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div className="p2-inline-row">
+                            <button
+                              className="quiet-button"
+                              type="button"
+                              onClick={() => setPreviewId(asset.id)}
+                            >
+                              试听
+                            </button>
+                            <button
+                              className="quiet-button"
+                              type="button"
+                              onClick={() => startRename(asset)}
+                            >
+                              改名
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+            )
+          })}
+        </div>
       )}
 
       {preview ? (

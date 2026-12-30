@@ -150,6 +150,10 @@ export class SequencePlayer {
 
   private ended = (): void => {
     if (this.state.phase !== 'playing') return
+    if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
+      this.state.duration = this.audio.duration
+      this.state.position = this.audio.duration
+    }
     if (this.state.index >= this.state.tracks.length - 1) {
       this.endedAt = this.clock.now()
       this.state.phase = this.streamOpen ? 'waiting' : 'ended'

@@ -834,6 +834,38 @@
   gap: 8px;
 }
 
+.p2-workbench .p2-ref-recommend {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgba(231, 176, 140, 0.28);
+  border-radius: 9px;
+  background: rgba(231, 176, 140, 0.06);
+}
+
+.p2-workbench .p2-ref-recommend-label {
+  color: var(--accent);
+  font-size: 0.65rem;
+  font-weight: 600;
+}
+
+.p2-workbench .p2-ref-recommend-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p2-workbench .p2-ref-chip.is-active {
+  border-color: rgba(168, 206, 152, 0.45);
+  color: #cbe3be;
+  background: rgba(168, 206, 152, 0.12);
+  opacity: 0.9;
+}
+
+.p2-workbench .p2-ref-warn {
+  color: #f3bf96;
+}
+
 .p2-workbench .p2-reference-picker {
   display: grid;
   gap: 5px;
@@ -991,6 +1023,84 @@
   gap: 14px;
 }
 
+.p2-workbench .p2-filter-bar {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.p2-workbench .p2-search-input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  color: var(--text);
+  background: rgba(12, 14, 11, 0.48);
+  font: inherit;
+  font-size: 0.7rem;
+}
+
+.p2-workbench .p2-search-input:focus {
+  outline: 2px solid rgba(231, 176, 140, 0.45);
+  outline-offset: 1px;
+}
+
+.p2-workbench .p2-filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.p2-workbench .p2-filter-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.02);
+  font: inherit;
+  font-size: 0.62rem;
+  cursor: pointer;
+}
+
+.p2-workbench .p2-filter-chip:hover {
+  border-color: rgba(231, 176, 140, 0.32);
+  color: var(--text);
+}
+
+.p2-workbench .p2-filter-chip.is-active {
+  border-color: rgba(231, 176, 140, 0.5);
+  color: var(--accent);
+  background: rgba(231, 176, 140, 0.12);
+}
+
+.p2-workbench .p2-mini-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.55rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.p2-workbench .p2-mini-badge.v5 {
+  border-color: rgba(231, 176, 140, 0.45);
+  color: #f7c7a6;
+  background: rgba(231, 176, 140, 0.14);
+}
+
+.p2-workbench .p2-mini-badge.v4 {
+  border-color: rgba(182, 196, 168, 0.35);
+  color: #d6e4c8;
+  background: rgba(182, 196, 168, 0.1);
+}
+
 .p2-workbench .p2-preset-groups {
   display: grid;
   gap: 14px;
@@ -1063,6 +1173,85 @@
 
 .p2-workbench .p2-assets-panel {
   padding: 26px;
+}
+
+.p2-workbench .p2-asset-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.p2-workbench .p2-asset-toolbar .p2-search-input {
+  flex: 1 1 220px;
+}
+
+.p2-workbench .p2-asset-count {
+  color: var(--faint);
+  font-size: 0.64rem;
+  white-space: nowrap;
+}
+
+.p2-workbench .p2-asset-groups {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.p2-workbench .p2-asset-group {
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: rgba(15, 16, 14, 0.16);
+  overflow: hidden;
+}
+
+.p2-workbench .p2-asset-group-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.p2-workbench .p2-asset-group-head:hover {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.p2-workbench .p2-asset-group-head.is-open {
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(231, 176, 140, 0.045);
+}
+
+.p2-workbench .p2-asset-group-title {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.76rem;
+}
+
+.p2-workbench .p2-chevron {
+  color: var(--accent);
+  font-size: 0.72rem;
+}
+
+.p2-workbench .p2-asset-group-meta {
+  color: var(--faint);
+  font-size: 0.64rem;
+  white-space: nowrap;
+}
+
+.p2-workbench .p2-asset-group .p2-asset-grid {
+  margin-top: 0;
+  padding: 12px;
 }
 
 .p2-workbench .p2-asset-grid {

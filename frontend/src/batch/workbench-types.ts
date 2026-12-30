@@ -187,6 +187,7 @@ export interface BatchWorkbenchController {
   loading: boolean
   loadError: string | null
   busy: number
+  saving: boolean
   notice: WorkbenchNotice | null
   syncError: string | null
   revisionConflict: string | null
@@ -197,7 +198,9 @@ export interface BatchWorkbenchController {
   updateLeft: (text: string) => void
   updateRight: (text: string) => void
   updateConfig: (config: P2Config) => void
-  updateProcessing: (processing: Processing) => void
+  updateProcessing: (
+    processing: Processing | ((current: Processing) => Processing),
+  ) => void
   updateOutputDir: (value: string) => void
   updateOverride: (segmentId: string, overrides: P2Overrides) => void
   applySentenceVoice: (index: number, config: P2Config | null) => Promise<void>
